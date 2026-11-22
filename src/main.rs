@@ -490,6 +490,7 @@ async fn run(args: Args) -> Result<()> {
             matches!(mode, OutputMode::Print | OutputMode::Json),
         ),
     )
+    .with_review_thinking(config.review_thinking())
     .with_token_budget(config.token_budget());
 
     // Validation command: --until overrides the configured default.

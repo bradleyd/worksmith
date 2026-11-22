@@ -142,6 +142,10 @@ context-limit = 128000      # approx model context (tokens); compact at 75%
 # a separate reviewer on the changes is what measured well. Off by default
 # until measured here. `/review` toggles it for a session. Needs a git repo.
 # review = true
+# How hard the reviewer thinks, with the same values as `thinking` below: "off"
+# (the default), a level such as "medium", or a token budget. One call per
+# turn, so deliberation is cheaper here than in the work itself.
+# review-thinking = "medium"
 keep-recent-turns = 6       # turns kept verbatim when compacting
 # How much does the model reason before answering? Unset leaves the provider's
 # default. "off" is fast mode ("feeling lucky"): measured at 101 completion

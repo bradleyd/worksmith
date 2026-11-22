@@ -27,6 +27,10 @@ Report only problems that matter:
 Do not report style, naming, formatting, or things you would merely do differently.
 If a part of the diff is cut off, do not guess about what you cannot see.
 
+Each line of the change is numbered with its line in the new file. Every
+finding must cite one of those numbers as path:line; a finding without a line
+number is discarded. For a problem with removed code, cite the nearest line.
+
 Answer in exactly this form:
 VERDICT: pass
 or
@@ -98,6 +102,7 @@ pub async fn diff(before: &Snapshot, after: &Snapshot, max_chars: usize) -> Stri
     if patch.trim().is_empty() {
         return String::new();
     }
+    let patch = number_new_lines(&patch);
     let stat = run(vec![
         "diff".into(),
         "--stat=100".into(),
@@ -128,6 +133,37 @@ pub async fn diff(before: &Snapshot, after: &Snapshot, max_chars: usize) -> Stri
     out
 }
 
+/// Prefix each kept and added line with its line number in the new file, so a
+/// reviewer can cite `path:line` without doing hunk arithmetic: asked for line
+/// numbers against a plain diff, the first live review gave none.
+fn number_new_lines(patch: &str) -> String {
+    let mut out = String::new();
+    let mut next: Option<usize> = None;
+    for line in patch.split_inclusive('\n') {
+        if let Some(rest) = line.strip_prefix("@@ ") {
+            // @@ -a,b +c,d @@
+            next = rest
+                .split_whitespace()
+                .find_map(|w| w.strip_prefix('+'))
+                .and_then(|w| w.split(',').next())
+                .and_then(|n| n.parse().ok());
+            out.push_str(line);
+            continue;
+        }
+        match (next, line.chars().next()) {
+            (Some(n), Some('+' | ' ')) if !line.starts_with("+++") => {
+                out.push_str(&format!("{n:>5} {line}"));
+                next = Some(n + 1);
+            }
+            (Some(_), Some('-')) if !line.starts_with("---") => {
+                out.push_str(&format!("{:>5} {line}", ""));
+            }
+            _ => out.push_str(line),
+        }
+    }
+    out
+}
+
 fn without_bookkeeping(patch: &str) -> String {
     let mut out = String::new();
     let mut keep = true;
@@ -151,6 +187,23 @@ pub fn request(asked: &str, diff: &str) -> String {
 pub struct Review {
     pub revise: bool,
     pub findings: Vec<String>,
+    /// Findings thrown out for citing no line. Counted, not hidden: a reviewer
+    /// that ignores the format should be visible in the session.
+    pub unlocated: usize,
+}
+
+/// Does a finding start with `path:line`?
+fn located(finding: &str) -> bool {
+    let head = finding
+        .trim_start_matches(['`', '*'])
+        .split_whitespace()
+        .next()
+        .unwrap_or("");
+    let mut parts = head.trim_end_matches([':', '`', '*', ',']).rsplitn(2, ':');
+    let (line, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    // `path:12` or a range, `path:12-18`.
+    let first = line.split('-').next().unwrap_or("");
+    !path.is_empty() && !first.is_empty() && first.chars().all(|c| c.is_ascii_digit())
 }
 
 /// Read the verdict. Anything unreadable counts as a pass: a reviewer that
@@ -170,6 +223,7 @@ pub fn parse(text: &str) -> Review {
         return Review {
             revise: false,
             findings: Vec::new(),
+            unlocated: 0,
         };
     };
     let findings: Vec<String> = lines[at + 1..]
@@ -178,12 +232,22 @@ pub fn parse(text: &str) -> Review {
         .filter_map(|l| l.strip_prefix("- ").or_else(|| l.strip_prefix("* ")))
         .map(|l| l.trim().to_string())
         .filter(|l| !l.is_empty())
+        .collect();
+    let unlocated = findings.iter().filter(|f| !located(f)).count();
+    let findings: Vec<String> = findings
+        .into_iter()
+        .filter(|f| located(f))
         .take(MAX_FINDINGS)
         .collect();
     let revise = verdict.starts_with("revise") && !findings.is_empty();
     Review {
         revise,
         findings: if revise { findings } else { Vec::new() },
+        unlocated: if verdict.starts_with("revise") {
+            unlocated
+        } else {
+            0
+        },
     }
 }
 
@@ -239,6 +303,44 @@ mod tests {
                 "stock.py:8: sorts by name only".to_string(),
                 "stock.py:7: None qty raises TypeError".to_string()
             ]
+        );
+    }
+
+    #[test]
+    fn findings_without_a_line_are_dropped_and_counted() {
+        // Shape of the first live review: file names, no lines.
+        let r = parse(
+            "VERDICT: revise\n- togmoro/App/RootView.swift: the day is never cleared\n\
+             - togmoro/App/RootView.swift:52: the day is never cleared\n\
+             - `Notifications.swift:31-34`: unknown tabs route to Tonight\n",
+        );
+        assert!(r.revise);
+        assert_eq!(r.unlocated, 1);
+        assert_eq!(r.findings.len(), 2);
+        assert!(r.findings[1].contains("Notifications.swift:31-34"));
+        // All unlocated: nothing to act on, but the drop is still counted.
+        let r = parse("VERDICT: revise\n- a.swift: broken\n- b.swift: broken too\n");
+        assert!(!r.revise);
+        assert_eq!(r.unlocated, 2);
+        assert!(!parse("VERDICT: pass\n- a.swift: fine").revise);
+    }
+
+    #[test]
+    fn diff_lines_carry_their_new_file_numbers() {
+        let patch = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n\
+                     @@ -10,3 +10,4 @@ def f():\n a = 1\n-b = 2\n+b = 3\n+c = 4\n d = 5\n";
+        let n = number_new_lines(patch);
+        assert!(n.contains("   10  a = 1\n"), "{n}");
+        assert!(
+            n.contains("      -b = 2\n"),
+            "removed lines get no number: {n}"
+        );
+        assert!(n.contains("   11 +b = 3\n"), "{n}");
+        assert!(n.contains("   12 +c = 4\n"), "{n}");
+        assert!(n.contains("   13  d = 5\n"), "{n}");
+        assert!(
+            n.contains("+++ b/x.py\n") && !n.contains("    +++"),
+            "headers untouched: {n}"
         );
     }
 

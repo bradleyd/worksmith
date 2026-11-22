@@ -16,12 +16,17 @@ use worksmith::llm::{ChatRequest, Completion, LlmClient, Role, StreamEvent, Tool
 use worksmith::session::Session;
 use worksmith::tools::{ToolContext, ToolRegistry};
 
+/// The thinking and answer limit one review request carried.
+type Asked = (Option<worksmith::llm::Thinking>, Option<u32>);
+
 /// Plays the agent from `steps` and the reviewer from `reviews`, telling them
 /// apart by the reviewer's system prompt. Keeps what each reviewer saw.
 struct Script {
     steps: Mutex<VecDeque<Completion>>,
     reviews: Mutex<VecDeque<String>>,
     reviewer_saw: Arc<Mutex<Vec<String>>>,
+    /// The thinking and answer limit each review request carried.
+    review_requests: Arc<Mutex<Vec<Asked>>>,
 }
 
 #[async_trait]
@@ -38,6 +43,10 @@ impl LlmClient for Script {
                 .lock()
                 .unwrap()
                 .push(req.messages[1].content.clone().unwrap_or_default());
+            self.review_requests
+                .lock()
+                .unwrap()
+                .push((req.thinking, req.max_tokens));
             let text = self.reviews.lock().unwrap().pop_front().unwrap_or_default();
             return Ok(Completion {
                 content: Some(text),
@@ -98,6 +107,7 @@ async fn run(dir: &std::path::Path, steps: Vec<Completion>, reviews: Vec<&str>, 
         steps: Mutex::new(steps.into()),
         reviews: Mutex::new(reviews.into_iter().map(String::from).collect()),
         reviewer_saw: saw.clone(),
+        review_requests: Arc::new(Mutex::new(Vec::new())),
     };
     let bus = EventBus::new();
     let mut rx = bus.subscribe();
@@ -303,6 +313,7 @@ fn the_person_is_told_who_reviews() {
             steps: Mutex::new(VecDeque::new()),
             reviews: Mutex::new(VecDeque::new()),
             reviewer_saw: Arc::new(Mutex::new(Vec::new())),
+            review_requests: Arc::new(Mutex::new(Vec::new())),
         }),
         Arc::new(ToolRegistry::with_builtins()),
         EventBus::new(),
@@ -348,5 +359,66 @@ async fn outside_git_the_skip_is_explained() {
             .any(|n| n == "review: skipped — not a git repository"),
         "{:?}",
         r.nudges
+    );
+}
+
+#[tokio::test]
+async fn the_reviewer_thinks_as_configured_with_room_to_answer() {
+    common::isolate_home();
+    let dir = repo();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let client = Script {
+        steps: Mutex::new(vec![write("a.py", "x = 1\n"), done("Done.")].into()),
+        reviews: Mutex::new(vec!["VERDICT: pass".to_string()].into()),
+        reviewer_saw: Arc::new(Mutex::new(Vec::new())),
+        review_requests: asked.clone(),
+    };
+    let agent = Agent::new(
+        Arc::new(client),
+        Arc::new(ToolRegistry::with_builtins()),
+        EventBus::new(),
+        "mock".into(),
+        None,
+        None,
+        20,
+        3,
+        3,
+        100_000,
+        4,
+        ToolContext {
+            cwd: dir.path().to_path_buf(),
+            ..Default::default()
+        },
+    )
+    .with_review(true, None)
+    .with_review_thinking(worksmith::llm::Thinking::Effort(
+        worksmith::llm::Effort::Medium,
+    ));
+    assert!(
+        agent.reviewer_note().contains("thinking medium"),
+        "{}",
+        agent.reviewer_note()
+    );
+    let logs = tempfile::tempdir().unwrap();
+    let mut session = Session::create_at(&logs.path().join("s.jsonl"), dir.path()).unwrap();
+    agent
+        .run_turn(
+            &mut session,
+            "set x",
+            "system",
+            None,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let asked = asked.lock().unwrap();
+    assert_eq!(
+        asked.as_slice(),
+        &[(
+            Some(worksmith::llm::Thinking::Effort(
+                worksmith::llm::Effort::Medium
+            )),
+            Some(2_048 + 4_096)
+        )]
     );
 }

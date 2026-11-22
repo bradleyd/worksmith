@@ -301,6 +301,10 @@ pub struct Agent {
     /// is cheap and independent of the session's model. `None` uses the
     /// session's own.
     reviewer: Option<crate::llm::ModelOverride>,
+    /// How hard the reviewer thinks (`[agent] review-thinking`). Off unless
+    /// set: the session's own level is for doing the work, and a review is one
+    /// call where deliberation may be worth more.
+    review_thinking: Thinking,
     /// The provider's prompt-token count for the most recent completion — what
     /// the next request will cost, as opposed to what we estimate it costs.
     last_prompt_tokens: AtomicU32,
@@ -354,6 +358,7 @@ impl Agent {
             pairing: Arc::new(AtomicBool::new(false)),
             review: Arc::new(AtomicBool::new(false)),
             reviewer: None,
+            review_thinking: Thinking::Off,
             last_prompt_tokens: AtomicU32::new(0),
             rescued_calls: std::sync::atomic::AtomicUsize::new(0),
         }
@@ -380,6 +385,11 @@ impl Agent {
         self
     }
 
+    pub fn with_review_thinking(mut self, thinking: Thinking) -> Self {
+        self.review_thinking = thinking;
+        self
+    }
+
     pub fn review_on(&self) -> bool {
         self.review.load(Ordering::Relaxed)
     }
@@ -393,10 +403,16 @@ impl Agent {
     /// is what made the reviewer work, but the person should know it is not a
     /// second opinion from a different model.
     pub fn reviewer_note(&self) -> String {
+        let thinking = match self.review_thinking {
+            Thinking::Off => "thinking off".to_string(),
+            Thinking::On => "thinking on".to_string(),
+            Thinking::Budget(n) => format!("thinking up to {n} tokens"),
+            Thinking::Effort(e) => format!("thinking {}", e.as_str()),
+        };
         match &self.reviewer {
-            Some(o) => format!("checked by {}", o.model_key),
+            Some(o) => format!("checked by {} ({thinking})", o.model_key),
             None => format!(
-                "checked by {}, the session's own model in a fresh context. Set \
+                "checked by {} ({thinking}), the session's own model in a fresh context. Set \
                  `[agents] model` for a different (and cheaper) reviewer",
                 self.current().model_key
             ),
@@ -701,6 +717,7 @@ impl Agent {
             pairing: Arc::new(AtomicBool::new(false)),
             review: Arc::new(AtomicBool::new(false)),
             reviewer: None,
+            review_thinking: Thinking::Off,
             // Its own context, so its own accounting.
             last_prompt_tokens: AtomicU32::new(0),
             rescued_calls: std::sync::atomic::AtomicUsize::new(0),
@@ -1149,8 +1166,9 @@ impl Agent {
                 &crate::review::request(asked, &diff),
                 // The 27B reasons in prose before its verdict (about 600 tokens
                 // on a small change); a cut-off answer has no verdict and
-                // counts as a pass, so leave room.
-                2_048,
+                // counts as a pass, so leave room, plus the reasoning budget.
+                2_048 + review_budget(self.review_thinking),
+                self.review_thinking,
             )
             .await;
         let review = match answer {
@@ -1167,12 +1185,16 @@ impl Agent {
         };
         // Recorded either way, so how often it fires and what it finds can be
         // counted from sessions.
+        let dropped = match review.unlocated {
+            0 => String::new(),
+            n => format!(" ({n} dropped: no line number)"),
+        };
         self.emit(
             session,
             Event::Nudge {
                 reason: if review.revise {
                     format!(
-                        "review ({reviewer}): {} finding(s)\n{}",
+                        "review ({reviewer}): {} finding(s){dropped}\n{}",
                         review.findings.len(),
                         review
                             .findings
@@ -1181,6 +1203,8 @@ impl Agent {
                             .collect::<Vec<_>>()
                             .join("\n")
                     )
+                } else if review.unlocated > 0 {
+                    format!("review ({reviewer}): no usable findings{dropped}")
                 } else {
                     format!("review ({reviewer}): pass")
                 },
@@ -2073,7 +2097,8 @@ impl Agent {
     /// the call structurally impossible to satisfy, and it comes back empty
     /// every time. That is how memory extraction silently produced nothing.
     pub async fn ask(&self, system: &str, user: &str, max_tokens: u32) -> Result<String> {
-        self.ask_on(self.current(), system, user, max_tokens).await
+        self.ask_on(self.current(), system, user, max_tokens, Thinking::Off)
+            .await
     }
 
     /// `ask`, on a model other than the session's: the reviewer runs on the
@@ -2084,6 +2109,7 @@ impl Agent {
         system: &str,
         user: &str,
         max_tokens: u32,
+        thinking: Thinking,
     ) -> Result<String> {
         let req = ChatRequest {
             model: active.model.clone(),
@@ -2094,7 +2120,7 @@ impl Agent {
             top_p: active.top_p,
             top_k: active.top_k,
             max_tokens: Some(max_tokens),
-            thinking: Some(Thinking::Off),
+            thinking: Some(thinking),
             sort: self.route.lock().unwrap().clone(),
         };
         let path = self.accounting_path.lock().unwrap().clone();
@@ -2260,6 +2286,17 @@ impl Agent {
             );
         }
         Ok(())
+    }
+}
+
+/// Room for the reviewer's reasoning on top of its answer. An unbounded level
+/// gets a generous fixed room rather than the whole window.
+fn review_budget(thinking: Thinking) -> u32 {
+    match thinking {
+        Thinking::Off => 0,
+        Thinking::Budget(n) => n,
+        Thinking::Effort(e) => e.budget_tokens().unwrap_or(16_384),
+        Thinking::On => 8_192,
     }
 }
 

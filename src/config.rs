@@ -198,6 +198,9 @@ pub struct AgentConfig {
     /// may send the agent back once. Off by default until it is measured.
     /// `/review` toggles it for a session.
     pub review: Option<bool>,
+    /// How hard the reviewer thinks: the same values as `thinking` (off, a
+    /// level such as "medium", or a token budget). Off when unset.
+    pub review_thinking: Option<ThinkingSetting>,
 }
 
 /// `thinking = "off"`, `thinking = "on"`, or `thinking = 2000`. TOML gives us
@@ -504,6 +507,7 @@ impl Config {
         take(&mut self.agent.thinking, other.agent.thinking);
         take(&mut self.agent.pair, other.agent.pair);
         take(&mut self.agent.review, other.agent.review);
+        take(&mut self.agent.review_thinking, other.agent.review_thinking);
         take(&mut self.decisions_dir, other.decisions_dir);
         take(
             &mut self.tools.bash_timeout_secs,
@@ -609,8 +613,22 @@ impl Config {
 
     /// `None` = leave the provider alone (send no thinking field at all).
     pub fn thinking(&self) -> Option<crate::llm::Thinking> {
+        Self::thinking_of(self.agent.thinking.as_ref()?)
+    }
+
+    /// The reviewer's thinking, off unless `review-thinking` says otherwise.
+    pub fn review_thinking(&self) -> crate::llm::Thinking {
+        self.agent
+            .review_thinking
+            .as_ref()
+            .and_then(Self::thinking_of)
+            .unwrap_or(crate::llm::Thinking::Off)
+    }
+
+    /// A `thinking`-style setting as a request value. `None` for nonsense.
+    fn thinking_of(setting: &ThinkingSetting) -> Option<crate::llm::Thinking> {
         use crate::llm::Thinking;
-        match self.agent.thinking.as_ref()? {
+        match setting {
             ThinkingSetting::Budget(n) if *n > 0 => Some(Thinking::Budget(*n)),
             ThinkingSetting::Budget(_) => Some(Thinking::Off),
             ThinkingSetting::Mode(v) => {
@@ -1186,6 +1204,7 @@ mod tests {
             thinking = 111
             pair = true
             review = true
+            review-thinking = "medium"
 
             [agents]
             max = 11
