@@ -9,6 +9,7 @@ mod edit;
 pub mod policy;
 mod read;
 mod recall;
+pub mod scripted;
 mod search;
 mod skill;
 pub(crate) use skill::{load_skill_instructions, preview_skill_instructions};

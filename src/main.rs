@@ -84,6 +84,13 @@ struct Args {
     #[arg(long, global = true)]
     approve_all: bool,
 
+    /// A scripted user for unattended runs: answers approvals and checkpoint
+    /// questions from a policy file, refuses whatever it does not name, and
+    /// logs every question. Turns pairing on so the agent can ask. For evals
+    /// and scenarios; see src/tools/scripted.rs for the file's format.
+    #[arg(long, value_name = "POLICY")]
+    user: Option<PathBuf>,
+
     /// Force thinking on, overriding `agent.thinking` in config. Takes an
     /// optional token budget (`--think 2000`), which caps the reasoning alone so
     /// it cannot consume all of `max-tokens` and leave nothing for the answer.
@@ -403,10 +410,38 @@ async fn run(args: Args) -> Result<()> {
         return outcome;
     }
 
+    // A scripted user stands in for the person in an unattended run. It is
+    // never the TUI's: there, a real person answers.
+    let scripted = match &args.user {
+        // Only where nobody is typing: in the TUI or the plain REPL a person is
+        // there to answer, and a script must not answer over them.
+        Some(_) if !matches!(mode, OutputMode::Print | OutputMode::Json) => {
+            anyhow::bail!(
+                "--user is for unattended runs (--print, --mode json); interactively, you answer"
+            )
+        }
+        Some(_) if args.approve_all => {
+            anyhow::bail!("--user and --approve-all both decide approvals; pick one")
+        }
+        Some(path) => Some(Arc::new(worksmith::tools::scripted::ScriptedUser::load(
+            path,
+        )?)),
+        None => None,
+    };
+
     // Who answers "may I push?" depends on whether anyone is watching. The TUI
     // can put the question on screen; a --print run cannot, and defaults to no.
     let (approver, approvals): (Arc<dyn worksmith::tools::approval::Approver>, _) =
-        if args.approve_all {
+        if let Some(user) = &scripted {
+            // Remembering, so its "always" answers last the session as a
+            // person's would.
+            (
+                Arc::new(worksmith::tools::approval::RememberingApprover::new(
+                    user.clone() as Arc<dyn worksmith::tools::approval::Approver>,
+                )),
+                None,
+            )
+        } else if args.approve_all {
             // The TUI still owns an approval receiver even when calls bypass it.
             let rx = (mode == OutputMode::Tui)
                 .then(|| worksmith::tools::approval::ChannelApprover::new().1);
@@ -433,6 +468,11 @@ async fn run(args: Args) -> Result<()> {
     {
         let (a, rx) = worksmith::tools::approval::ChannelAsker::new();
         (Arc::new(a), Some(rx))
+    } else if let Some(user) = &scripted {
+        (
+            user.clone() as Arc<dyn worksmith::tools::approval::Asker>,
+            None,
+        )
     } else {
         (Arc::new(worksmith::tools::approval::NoOneToAsk), None)
     };
@@ -481,7 +521,9 @@ async fn run(args: Args) -> Result<()> {
         resolved.settings.top_k,
     )
     .with_thinking(thinking)
-    .with_pairing(config.pair() && mode == OutputMode::Tui)
+    // A scripted user is someone to ask, so the checkpoint tool exists for it;
+    // without one, an unattended run offers no tool nobody can answer.
+    .with_pairing((config.pair() && mode == OutputMode::Tui) || scripted.is_some())
     .with_review(
         config.review(),
         // The REPL and the TUI report a bad `agents.model` themselves.
