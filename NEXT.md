@@ -183,9 +183,11 @@ These are release results, not claims of new validation for this Markdown refres
     have saved 3 of the 27B's 6 docx-styling attempts (`cd /tmp/x && rm -rf *`).
   - Try: a missing-argument error that shows a filled-in example (the
     `--fast` 9B sent the same argument-less edit five times, 6 of 6).
-  - Later: per-model settings keyed by `provider/model` (#2), and harder
-    variants of unfamiliar-library (the 27B passed 6/6, so it cannot tell
-    harness changes apart there).
+  - Done (`28905c9`): per-model settings keyed by `provider/model` (#2). A
+    model block can set `thinking-param` and `reasoning-budget-param`, so one
+    gateway URL can front vLLM, oMLX and a hosted model at once.
+  - Later: harder variants of unfamiliar-library (the 27B passed 6/6, so it
+    cannot tell harness changes apart there).
 - **Mark mid-turn steering as a redirect: tested, rejected (2026-11-14).** The
   worry was that a mid-turn message, as the latest user message, gets
   re-answered every step. All recorded sessions held 55 mid-turn messages;
