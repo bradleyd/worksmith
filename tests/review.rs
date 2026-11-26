@@ -171,7 +171,7 @@ async fn findings_send_the_agent_back_once_and_the_reviewer_sees_only_the_change
                 "refunds.py",
                 "def refund(order):\n    order.refunded = True\n",
             ),
-            done("Implemented it."),
+            done("Implemented it.\n\nREVIEW 1: fixed"),
         ],
         vec!["VERDICT: revise\n- refunds.py:2: refund is a stub that does nothing"],
         true,
@@ -216,6 +216,13 @@ async fn findings_send_the_agent_back_once_and_the_reviewer_sees_only_the_change
             .iter()
             .any(|n| n.starts_with("review (mock): 1 finding")),
         "{:?}",
+        r.nudges
+    );
+    assert!(
+        r.nudges
+            .iter()
+            .any(|n| n == "review outcome: 1 fixed, 0 partly fixed, 0 rejected, 0 unanswered"),
+        "the agent's verdict is counted: {:?}",
         r.nudges
     );
     assert_eq!(

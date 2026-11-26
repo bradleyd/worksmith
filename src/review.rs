@@ -253,13 +253,52 @@ pub fn parse(text: &str) -> Review {
 
 /// What the agent is told when the reviewer asks for changes.
 pub fn directive(review: &Review) -> String {
-    let list: String = review.findings.iter().map(|f| format!("- {f}\n")).collect();
+    let list: String = review
+        .findings
+        .iter()
+        .enumerate()
+        .map(|(i, f)| format!("{}. {f}\n", i + 1))
+        .collect();
     format!(
         "An independent reviewer compared your change with the request (it saw \
          only the request and the diff) and raised:\n\n{list}\nCheck each one \
          against the code. Fix the ones that are real. For any you disagree with, \
-         say in one line why. Then finish."
+         say in one line why. When you finish, end your reply with one line per \
+         finding, exactly like this:\n\n\
+         REVIEW 1: fixed\nREVIEW 2: rejected\n\n\
+         using fixed, rejected or partly fixed. These lines are counted to measure \
+         the reviewer, so give one for every finding."
     )
+}
+
+/// The agent's verdict on each finding, from the `REVIEW n: …` lines its
+/// final reply ends with. Index 0 is finding 1. Unreadable lines are skipped.
+pub fn verdicts(reply: &str) -> Vec<(usize, String)> {
+    reply
+        .lines()
+        .filter_map(|l| {
+            let rest = l
+                .trim()
+                .trim_start_matches(['*', '-', ' '])
+                .strip_prefix("REVIEW ")?;
+            let (n, verdict) = rest.split_once(':')?;
+            let n: usize = n.trim().parse().ok()?;
+            let verdict = verdict
+                .trim()
+                .trim_matches(['*', '.', ' '])
+                .to_ascii_lowercase();
+            let verdict = if verdict.starts_with("partly") || verdict.starts_with("partial") {
+                "partly fixed"
+            } else if verdict.starts_with("fixed") {
+                "fixed"
+            } else if verdict.starts_with("rejected") {
+                "rejected"
+            } else {
+                return None;
+            };
+            (n >= 1).then(|| (n - 1, verdict.to_string()))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -341,6 +380,24 @@ mod tests {
         assert!(
             n.contains("+++ b/x.py\n") && !n.contains("    +++"),
             "headers untouched: {n}"
+        );
+    }
+
+    #[test]
+    fn the_agent_answers_each_finding_in_a_countable_line() {
+        let r = parse("VERDICT: revise\n- a.rs:1: one\n- b.rs:2: two\n");
+        let d = directive(&r);
+        assert!(d.contains("1. a.rs:1: one\n2. b.rs:2: two"), "{d}");
+        assert!(d.contains("REVIEW 1: fixed"), "{d}");
+        let reply = "Claim 2 was wrong, the build passes.\n\n**REVIEW 1: fixed**\n\
+                     REVIEW 2: Rejected - it compiles\n- REVIEW 3: partly fixed.\nREVIEW x: fixed";
+        assert_eq!(
+            verdicts(reply),
+            vec![
+                (0, "fixed".to_string()),
+                (1, "rejected".to_string()),
+                (2, "partly fixed".to_string())
+            ]
         );
     }
 

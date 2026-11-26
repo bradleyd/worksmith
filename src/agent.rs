@@ -838,6 +838,9 @@ impl Agent {
             None
         };
         let mut reviewed = false;
+        // Findings handed to the agent this turn, to match against the
+        // `REVIEW n:` lines its last reply ends with.
+        let mut review_findings = 0usize;
 
         let outcome = loop {
             let idle = self
@@ -978,13 +981,13 @@ impl Agent {
                 IdleReason::Blocked(r) => break TurnOutcome::Blocked(r),
                 IdleReason::ModelDone => {
                     let Some(v) = validator else {
-                        if !reviewed
-                            && self
-                                .review_asks_for_changes(session, user_input, &before)
-                                .await?
-                        {
-                            reviewed = true;
-                            continue;
+                        if !reviewed {
+                            review_findings =
+                                self.review_findings(session, user_input, &before).await?;
+                            if review_findings > 0 {
+                                reviewed = true;
+                                continue;
+                            }
                         }
                         break TurnOutcome::Done;
                     };
@@ -1008,13 +1011,13 @@ impl Agent {
                     if passed {
                         // The check passed; now the reviewer, once. A revision
                         // goes round the loop again, so the check re-runs on it.
-                        if !reviewed
-                            && self
-                                .review_asks_for_changes(session, user_input, &before)
-                                .await?
-                        {
-                            reviewed = true;
-                            continue;
+                        if !reviewed {
+                            review_findings =
+                                self.review_findings(session, user_input, &before).await?;
+                            if review_findings > 0 {
+                                reviewed = true;
+                                continue;
+                            }
                         }
                         break TurnOutcome::Done;
                     } else {
@@ -1102,6 +1105,29 @@ impl Agent {
             }
         };
 
+        // What the agent made of each finding, from the `REVIEW n:` lines it
+        // was asked to end with: the reviewer's precision, counted per turn.
+        if review_findings > 0 {
+            let verdicts = crate::review::verdicts(&final_text);
+            let count = |v: &str| verdicts.iter().filter(|(_, x)| x == v).count();
+            let answered: HashSet<usize> = verdicts
+                .iter()
+                .map(|(i, _)| *i)
+                .filter(|i| *i < review_findings)
+                .collect();
+            self.emit(
+                session,
+                Event::Nudge {
+                    reason: format!(
+                        "review outcome: {} fixed, {} partly fixed, {} rejected, {} unanswered",
+                        count("fixed"),
+                        count("partly fixed"),
+                        count("rejected"),
+                        review_findings - answered.len()
+                    ),
+                },
+            );
+        }
         self.emit(
             session,
             Event::TurnComplete {
@@ -1114,18 +1140,18 @@ impl Agent {
         })
     }
 
-    /// Run the end-of-turn review. True when the reviewer asked for changes and
-    /// its findings were handed to the agent, so the turn should keep going.
-    /// Every failure along the way ends in `false`: a review that cannot run
-    /// must never hold a finished turn hostage.
-    async fn review_asks_for_changes(
+    /// Run the end-of-turn review. Returns how many findings were handed to the
+    /// agent; more than none means the turn should keep going. Every failure
+    /// along the way ends in 0: a review that cannot run must never hold a
+    /// finished turn hostage.
+    async fn review_findings(
         &self,
         session: &mut Session,
         asked: &str,
         before: &Option<crate::review::Snapshot>,
-    ) -> Result<bool> {
+    ) -> Result<usize> {
         if !self.review_on() {
-            return Ok(false);
+            return Ok(0);
         }
         // Every skip says why. A silent skip looked the same as review being
         // off or broken: a turn that only committed work already on disk had
@@ -1135,14 +1161,14 @@ impl Agent {
         };
         let Some(before) = before else {
             self.emit(session, skipped("skipped — not a git repository"));
-            return Ok(false);
+            return Ok(0);
         };
         let Some(after) = crate::review::snapshot(&self.tool_ctx.cwd).await else {
             self.emit(
                 session,
                 skipped("skipped — could not read the project's files"),
             );
-            return Ok(false);
+            return Ok(0);
         };
         let active = match &self.reviewer {
             Some(o) => ActiveModel::from(o.clone()),
@@ -1156,7 +1182,7 @@ impl Agent {
                 session,
                 skipped("nothing to check — this turn changed no project files"),
             );
-            return Ok(false);
+            return Ok(0);
         }
         let reviewer = active.model_key.clone();
         let answer = self
@@ -1180,7 +1206,7 @@ impl Agent {
                         message: format!("review skipped: {}", truncate_error(&e)),
                     },
                 );
-                return Ok(false);
+                return Ok(0);
             }
         };
         // Recorded either way, so how often it fires and what it finds can be
@@ -1211,10 +1237,10 @@ impl Agent {
             },
         );
         if !review.revise {
-            return Ok(false);
+            return Ok(0);
         }
         session.append_message(Message::user(crate::review::directive(&review)))?;
-        Ok(true)
+        Ok(review.findings.len())
     }
 
     /// Inner loop: run model↔tool steps until the model stops calling tools,
