@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::supervisor::{Mode, SupervisorConfig};
@@ -244,6 +244,16 @@ pub struct ModelSettings {
     /// rejects a request that carries one, so images are only sent where this
     /// says they are understood.
     pub vision: Option<bool>,
+    /// How this model spells "don't think", overriding its provider's
+    /// `thinking-param`. Per model because one endpoint can front several
+    /// servers: a gateway that routes `qwen38` to vLLM and a 9B to oMLX is one
+    /// provider to Worksmith, and the two disagree.
+    pub thinking_param: Option<String>,
+    /// The request field for a reasoning budget, overriding the provider's
+    /// `reasoning-budget-param`: vLLM takes `thinking_token_budget`, oMLX
+    /// `thinking_budget`. Sent the wrong one, a server ignores the budget and
+    /// the model reasons to the cap.
+    pub reasoning_budget_param: Option<String>,
 }
 
 impl ModelSettings {
@@ -275,6 +285,12 @@ impl ModelSettings {
         }
         if other.vision.is_some() {
             self.vision = other.vision;
+        }
+        if other.thinking_param.is_some() {
+            self.thinking_param = other.thinking_param;
+        }
+        if other.reasoning_budget_param.is_some() {
+            self.reasoning_budget_param = other.reasoning_budget_param;
         }
         if other.context.is_some() {
             self.context = other.context;
@@ -808,6 +824,21 @@ impl Config {
             .get(&format!("{provider_name}/{model}"))
             .cloned()
             .unwrap_or_default();
+        // The model's own dialect wins over its provider's, so everything built
+        // from this resolution (startup, `/model`, workers, the reviewer) sends
+        // the right fields without knowing a gateway is in between.
+        let mut provider = provider;
+        if let Some(param) = &settings.thinking_param {
+            ensure!(
+                crate::llm::ThinkingDialect::parse(param).is_some(),
+                "[models.\"{provider_name}/{model}\"] thinking-param = \"{param}\" is not \
+                 one of reasoning, chat-template"
+            );
+            provider.thinking_param = Some(param.clone());
+        }
+        if let Some(param) = &settings.reasoning_budget_param {
+            provider.reasoning_budget_param = Some(param.clone());
+        }
         // Only loopback endpoints are inferred free; remote servers may be billed.
         let local = reqwest::Url::parse(&provider.base_url)
             .ok()
@@ -1242,6 +1273,8 @@ mod tests {
             top-k = 11
             context = 11111
             vision = true
+            thinking-param = "chat-template"
+            reasoning-budget-param = "thinking_budget"
             "#,
         )
         .expect("the fixture itself must parse");
@@ -1327,6 +1360,69 @@ mod tests {
         assert_eq!(p.thinking_param.as_deref(), Some("chat-template"));
         assert_eq!(p.api_key_env.as_deref(), Some("OMLX_API_KEY"));
         assert_eq!(p.sort.as_deref(), Some("latency"));
+    }
+
+    #[test]
+    fn a_model_behind_a_gateway_speaks_its_own_dialect() {
+        // One endpoint fronting two servers that disagree: vLLM takes
+        // `thinking_token_budget`, oMLX `thinking_budget`.
+        let config: Config = toml::from_str(
+            r#"
+            [providers.gw]
+            base-url = "http://10.0.0.5:4000/v1"
+            thinking-param = "chat-template"
+            reasoning-budget-param = "thinking_token_budget"
+
+            [models."gw/qwen3.5-9b"]
+            reasoning-budget-param = "thinking_budget"
+
+            [models."gw/hosted"]
+            thinking-param = "reasoning"
+            "#,
+        )
+        .unwrap();
+        let big = config.resolve_model(Some("gw/qwen38")).unwrap();
+        assert_eq!(
+            big.provider.reasoning_budget_param.as_deref(),
+            Some("thinking_token_budget"),
+            "no model block: the provider's dialect"
+        );
+        let small = config.resolve_model(Some("gw/qwen3.5-9b")).unwrap();
+        assert_eq!(
+            small.provider.reasoning_budget_param.as_deref(),
+            Some("thinking_budget")
+        );
+        assert_eq!(
+            small.provider.thinking_param.as_deref(),
+            Some("chat-template"),
+            "a field the model block leaves out comes from the provider"
+        );
+        let hosted = config.resolve_model(Some("gw/hosted")).unwrap();
+        assert_eq!(hosted.provider.thinking_param.as_deref(), Some("reasoning"));
+        // The provider itself is untouched for the next model resolved.
+        assert_eq!(
+            config.providers["gw"].reasoning_budget_param.as_deref(),
+            Some("thinking_token_budget")
+        );
+    }
+
+    #[test]
+    fn a_misspelled_model_dialect_is_an_error_not_a_guess() {
+        let config: Config = toml::from_str(
+            r#"
+            [providers.gw]
+            base-url = "http://10.0.0.5:4000/v1"
+
+            [models."gw/m"]
+            thinking-param = "chat_tempalte"
+            "#,
+        )
+        .unwrap();
+        let err = config.resolve_model(Some("gw/m")).unwrap_err().to_string();
+        assert!(
+            err.contains("thinking-param") && err.contains("chat-template"),
+            "{err}"
+        );
     }
 
     #[test]

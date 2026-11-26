@@ -142,6 +142,37 @@ validate = "cargo check"    # each worker's result has to pass this
 token-budget = 100000       # a worker that spends this much is escalated
 ```
 
+## Several servers behind one gateway
+
+A gateway (a router that picks the backend by the `model` name) gives every
+tool one URL for all your models: the 27B on one box, a 9B on another. To
+Worksmith that is one provider, but the servers behind it still disagree on
+how to cap reasoning. vLLM takes `thinking_token_budget`, oMLX takes
+`thinking_budget`, and a server sent the wrong field ignores it, so the model
+reasons until it runs out of tokens. Set the dialect on the model when it
+differs from the provider's.
+
+```toml
+model = "gw/qwen38"
+max-tokens = 8192
+
+[providers.gw]
+type = "openai-compat"
+base-url = "http://10.0.0.5:4000/v1"
+thinking-param = "chat-template"
+reasoning-budget-param = "thinking_token_budget"   # what most models behind it take
+
+[models."gw/qwen38"]
+context = 131072
+
+[models."gw/qwen3.5-9b"]
+context = 32768
+reasoning-budget-param = "thinking_budget"        # this one is served by oMLX
+```
+
+A model block can set `thinking-param` and `reasoning-budget-param`. Anything
+it leaves out comes from the provider.
+
 ## Project checks and pairing
 
 A project file that makes every turn prove itself with the project's own

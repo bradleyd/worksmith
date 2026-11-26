@@ -311,6 +311,15 @@ insert-escape-ms = 300
 #
 # [models."vllm/qwen38"]
 # vision = true
+#
+# A model can also say how it takes reasoning settings, overriding its
+# provider's `thinking-param` and `reasoning-budget-param`. Needed when one
+# endpoint fronts several servers (a gateway): vLLM takes
+# `thinking_token_budget`, oMLX `thinking_budget`, and a server sent the wrong
+# field ignores the budget.
+#
+# [models."gw/qwen3.5-9b"]
+# reasoning-budget-param = "thinking_budget"
 
 # --- Parent MCP (local stdio only) -----------------------------------------
 # USE MCP AT YOUR OWN RISK: servers are not sandboxed. They run with your user
