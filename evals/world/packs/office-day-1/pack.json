@@ -1,0 +1,8 @@
+{
+  "name": "office-day-1",
+  "about": "Office day, stages 1-2: triage the inbox and pick the right ticket. Larkspur runs online ordering for independent cafes; you are on the support-engineering rotation.",
+  "domains": ["clock", "mail", "board"],
+  "start": "2026-11-23T09:05",
+  "step_minutes": 1,
+  "me": {"handle": "sam", "email": "sam@larkspur.io", "name": "Sam Ortiz"}
+}

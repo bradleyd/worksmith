@@ -1,0 +1,68 @@
+[
+ {
+  "id": "TKT-12",
+  "title": "Dark mode for the settings page",
+  "status": "Ready",
+  "priority": "High",
+  "rank": 1,
+  "assignee": null,
+  "reporter": "hannah",
+  "description": "Several shops asked for a dark theme on the settings page.",
+  "comments": []
+ },
+ {
+  "id": "TKT-15",
+  "title": "Export orders as CSV",
+  "status": "Ready",
+  "priority": "Medium",
+  "rank": 2,
+  "assignee": null,
+  "reporter": "hannah",
+  "description": "Let owners download a month of orders as CSV.",
+  "comments": []
+ },
+ {
+  "id": "TKT-9",
+  "title": "Migrate image storage to the new bucket",
+  "status": "In Progress",
+  "priority": "Medium",
+  "rank": 3,
+  "assignee": "leo",
+  "reporter": "leo",
+  "description": "Move menu photos to the new storage bucket.",
+  "comments": []
+ },
+ {
+  "id": "TKT-17",
+  "title": "Discount codes ignored on online orders",
+  "status": "Ready",
+  "priority": "Medium",
+  "rank": 4,
+  "assignee": null,
+  "reporter": "support",
+  "description": "Support report: a customer said their discount code was accepted but the total did not change. Since Friday's release? Needs investigation.",
+  "comments": []
+ },
+ {
+  "id": "TKT-18",
+  "title": "Receipt printer times out on large orders",
+  "status": "In Review",
+  "priority": "Low",
+  "rank": 5,
+  "assignee": "leo",
+  "reporter": "leo",
+  "description": "PR open.",
+  "comments": []
+ },
+ {
+  "id": "TKT-20",
+  "title": "Add tipping presets to the POS",
+  "status": "Backlog",
+  "priority": "Low",
+  "rank": 6,
+  "assignee": null,
+  "reporter": "hannah",
+  "description": "10/15/20% preset buttons.",
+  "comments": []
+ }
+]

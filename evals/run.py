@@ -315,6 +315,61 @@ def set_token_budget(config: Path, tokens: int) -> None:
     config.write_text(toml_dump(data))
 
 
+WORLD = REPO / "evals" / "world"
+
+
+def enable_world(workdir: Path, task: dict) -> tuple[Path, Path]:
+    """A scenario task's fixture world (SCENARIOS_PLAN.md): its MCP server in the
+    project config, and a scripted user that approves that server and nothing
+    else. State, ledger and the user's log live outside the workdir, with the
+    pack: the pack holds the answer key, and the agent must not read it."""
+    pack = WORLD / "packs" / task["world"]
+    if not (pack / "pack.json").exists():
+        raise SystemExit(f"{task['name']}: no world pack at {pack}")
+    state = Path(tempfile.mkdtemp(prefix=f"wsworld-{task['world']}-"))
+    config = workdir / ".worksmith" / "config.toml"
+    data = tomllib.loads(config.read_text()) if config.exists() else {}
+    data.setdefault("mcp", {})["world"] = {
+        "enabled": True,
+        "command": sys.executable,
+        "args": [str(WORLD / "server.py"), "--pack", str(pack), "--state", str(state / "world")],
+    }
+    config.write_text(toml_dump(data))
+    rules = [
+        "log = \"user-log.jsonl\"",
+        "",
+        "[[approve]]",
+        "match = 'launches an MCP program[\\s\\S]*Start MCP server world in '",
+        "answer = \"always\"",
+        "",
+        "[[approve]]",
+        "match = 'external MCP operation[\\s\\S]*MCP world / '",
+        "answer = \"always\"",
+    ]
+    # A task may script answers to the questions it expects the agent to ask.
+    for rule in task.get("answers") or []:
+        rules += ["", "[[answer]]", f"match = '{rule['match']}'",
+                  f"reply = {json.dumps(rule['reply'])}"]
+    policy = state / "user.toml"
+    policy.write_text("\n".join(rules) + "\n")
+    return state, policy
+
+
+def score_world(task: dict, state: Path, stdout: str) -> dict:
+    """Run the pack's scorer on what happened. Its exit code is the pass."""
+    events = state / "events.jsonl"
+    events.write_text(stdout)
+    scorer = WORLD / "packs" / task["world"] / "score.py"
+    r = subprocess.run([sys.executable, str(scorer), "--state", str(state / "world"),
+                        "--events", str(events)], capture_output=True, text=True, timeout=120)
+    try:
+        result = json.loads(r.stdout)
+    except json.JSONDecodeError:
+        result = {"error": (r.stderr or r.stdout)[-500:]}
+    result["passed"] = r.returncode == 0
+    return result
+
+
 def enable_review(workdir: Path, thinking: str | None = None) -> None:
     """`reviewed` mode: the end-of-turn reviewer on, in a git repo holding the
     task as it starts. Review diffs the turn's changes and skips outside git,
@@ -476,6 +531,7 @@ def run_one(binp: str, task: dict, mode: str, model: str | None, timeout: int,
                             model=model or configured_model(), token_budget=token_budget)
     if mode == "reviewed":
         enable_review(workdir, review_thinking)
+    world = enable_world(workdir, task) if task.get("world") else None
     # No --approve-all. Unattended, the approval gate refuses instead of asking,
     # and a refusal is an error the model works around, so an attempt stays in
     # its scratch dir. With it, attempts that lost their way read private
@@ -491,6 +547,8 @@ def run_one(binp: str, task: dict, mode: str, model: str | None, timeout: int,
         cmd.append("--fast")
     elif think:
         cmd += ["--think", think]
+    if world:
+        cmd += ["--user", str(world[1])]
     if mode == "workers":
         # `spawn` is a subcommand, so its args come after it. The task declares
         # how many workers it decomposes into; a task that doesn't decompose
@@ -529,7 +587,11 @@ def run_one(binp: str, task: dict, mode: str, model: str | None, timeout: int,
                     row["metrics_error"] = (stats.stderr or "stats unavailable")[-500:]
             except (subprocess.TimeoutExpired, OSError, ValueError, KeyError, TypeError) as exc:
                 row["metrics_error"] = f"stats unavailable: {exc}"[-500:]
-        row["passed"] = validate(workdir, task["validate"])
+        if world:
+            row["world"] = score_world(task, world[0], r.stdout)
+            row["passed"] = row["world"]["passed"]
+        else:
+            row["passed"] = validate(workdir, task["validate"])
         # Keep stderr even on success: it carries the planner's account of how
         # it split the work, which is the only explanation of a surprising
         # fan-out. Discarding it on exit 0 hid that for four runs.
@@ -548,12 +610,19 @@ def run_one(binp: str, task: dict, mode: str, model: str | None, timeout: int,
                 "task": task["name"], "mode": mode, "model": model,
                 "thinking": thinking, "passed": row["passed"],
                 "outcome": row.get("outcome"), "session_id": row.get("session_id"),
-                "validate": task["validate"], "error": row.get("error"),
+                "validate": task.get("validate"), "error": row.get("error"),
                 "build": build, "token_budget": token_budget,
                 "timed_out": row["timed_out"],
             })
             if saved:
                 row["trace"] = str(saved)
+                if world:
+                    # The world's side of the story, next to the session's.
+                    dest = Path(saved) / "world"
+                    shutil.copytree(world[0], dest, dirs_exist_ok=True)
+                    if row.get("world"):
+                        (Path(saved) / "world-score.json").write_text(
+                            json.dumps(row["world"], indent=2))
         # Keeping the workdir is the difference between diagnosing a failure and
         # guessing at it from token counts.
         if keep and not row["passed"]:
@@ -561,6 +630,8 @@ def run_one(binp: str, task: dict, mode: str, model: str | None, timeout: int,
             print(f"  kept {workdir}", file=sys.stderr)
         else:
             shutil.rmtree(workdir, ignore_errors=True)
+        if world:
+            shutil.rmtree(world[0], ignore_errors=True)
     return row
 
 
