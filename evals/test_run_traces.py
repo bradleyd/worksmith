@@ -3,6 +3,7 @@
     python3 -m unittest discover -s evals -p test_run_traces.py
 """
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -137,3 +138,40 @@ class LimitsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewedModeTest(unittest.TestCase):
+    def test_reviewed_workdirs_are_repos_with_review_on(self):
+        import tomllib
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / ".worksmith").mkdir()
+            (d / ".worksmith-home").mkdir()
+            (d / ".worksmith-home" / "config.toml").write_text("model = 'x'\n")
+            (d / "app.py").write_text("x = 1\n")
+            run.enable_review(d, "medium")
+            agent = tomllib.loads((d / ".worksmith" / "config.toml").read_text())["agent"]
+            self.assertEqual((agent["review"], agent["review-thinking"]), (True, "medium"))
+            tracked = subprocess.run(["git", "ls-files"], cwd=d, capture_output=True,
+                                     text=True).stdout.split()
+            self.assertIn("app.py", tracked)
+            self.assertNotIn(".worksmith-home/config.toml", tracked)
+            clean = subprocess.run(["git", "status", "--porcelain"], cwd=d,
+                                   capture_output=True, text=True).stdout
+            self.assertEqual(clean, "", "the task starts committed")
+
+    def test_review_events_land_in_the_row(self):
+        out = "\n".join(json.dumps(e) for e in [
+            {"type": "nudge", "reason": "review (m): 2 finding(s) (1 dropped: no line number)\n- a:1: x"},
+            {"type": "model_metrics", "purpose": "helper", "completion_tokens": 300},
+            {"type": "nudge", "reason": "review outcome: 1 fixed, 0 partly fixed, 1 rejected, 0 unanswered"},
+            {"type": "turn_complete", "outcome": "done"},
+        ])
+        r = run.parse_events(out)["review"]
+        self.assertEqual((r["verdict"], r["findings"], r["dropped"]), ("revise", 2, 1))
+        self.assertEqual(r["outcome"], "1 fixed, 0 partly fixed, 1 rejected, 0 unanswered")
+        self.assertEqual(r["helper_tokens"], 300)
+        skipped = run.parse_events(json.dumps(
+            {"type": "nudge", "reason": "review: nothing to check — this turn changed no project files"}))
+        self.assertEqual(skipped["review"]["skipped"],
+                         "nothing to check — this turn changed no project files")

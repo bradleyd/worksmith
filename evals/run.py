@@ -28,6 +28,7 @@ Usage:
 import argparse
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -314,6 +315,26 @@ def set_token_budget(config: Path, tokens: int) -> None:
     config.write_text(toml_dump(data))
 
 
+def enable_review(workdir: Path, thinking: str | None = None) -> None:
+    """`reviewed` mode: the end-of-turn reviewer on, in a git repo holding the
+    task as it starts. Review diffs the turn's changes and skips outside git,
+    so the fixture is committed first; the harness's private home is ignored so
+    its sessions never show up as part of the change."""
+    config = workdir / ".worksmith" / "config.toml"
+    data = tomllib.loads(config.read_text()) if config.exists() else {}
+    agent = data.setdefault("agent", {})
+    agent["review"] = True
+    if thinking:
+        agent["review-thinking"] = thinking
+    config.write_text(toml_dump(data))
+    (workdir / ".gitignore").write_text(".worksmith-home/\n")
+    env = {**os.environ, "GIT_AUTHOR_NAME": "eval", "GIT_AUTHOR_EMAIL": "eval@localhost",
+           "GIT_COMMITTER_NAME": "eval", "GIT_COMMITTER_EMAIL": "eval@localhost"}
+    for cmd in (["git", "init", "-q"], ["git", "add", "-A"],
+                ["git", "commit", "-q", "-m", "task as it starts"]):
+        subprocess.run(cmd, cwd=workdir, env=env, check=True, capture_output=True)
+
+
 def setup_workdir(task: dict, seed_memory: bool = False, model: str | None = None,
                   token_budget: int | None = None) -> Path:
     d = Path(tempfile.mkdtemp(prefix=f"wseval-{task['name']}-"))
@@ -363,6 +384,8 @@ def parse_events(stdout: str) -> dict:
     session_id = None
     memory_ids: list[str] = []
     context_breakdown: dict = {}
+    review = {"verdict": None, "findings": 0, "dropped": 0, "outcome": None,
+              "skipped": None, "helper_tokens": 0}
     by_tool: dict[str, int] = {}
     tool_errors: dict[str, int] = {}
     for line in stdout.splitlines():
@@ -391,6 +414,9 @@ def parse_events(stdout: str) -> dict:
             if e.get("purpose") != "helper":
                 ctx_peak = max(ctx_peak, e.get("prompt_tokens", 0))
                 context_breakdown = e.get("context_breakdown") or context_breakdown
+            else:
+                # Reviews and compaction summaries; neither is in `usage`.
+                review["helper_tokens"] += e.get("completion_tokens", 0)
             if e.get("first_output_ms") is not None:
                 first_outputs += 1
                 first_output_ms += e["first_output_ms"]
@@ -406,6 +432,20 @@ def parse_events(stdout: str) -> dict:
             tool_errors[n] = tool_errors.get(n, 0) + 1
         elif t == "memory_used":
             memory_ids.extend(e.get("ids") or [])
+        elif t == "nudge":
+            reason = e.get("reason") or ""
+            if reason.startswith("review outcome: "):
+                review["outcome"] = reason[len("review outcome: "):]
+            elif reason.startswith("review: "):
+                review["skipped"] = reason[len("review: "):]
+            elif reason.startswith("review ("):
+                head = reason.split("\n", 1)[0]
+                found = re.search(r"(\d+) finding\(s\)", head)
+                dropped = re.search(r"\((\d+) dropped", head)
+                review["verdict"] = "revise" if found else (
+                    "pass" if head.endswith(": pass") else "no usable findings")
+                review["findings"] = int(found.group(1)) if found else 0
+                review["dropped"] = int(dropped.group(1)) if dropped else 0
         elif t == "turn_complete":
             outcome = e.get("outcome")
     avg_first = round(first_output_ms / first_outputs) if first_outputs else 0
@@ -418,7 +458,7 @@ def parse_events(stdout: str) -> dict:
             "decode_tps": avg_decode_tps, "context_breakdown": context_breakdown,
             "outcome": outcome, "session_id": session_id,
             "memory_ids": memory_ids, "memory_used": bool(memory_ids),
-            "by_tool": by_tool, "tool_errors": tool_errors}
+            "by_tool": by_tool, "tool_errors": tool_errors, "review": review}
 
 
 def validate(workdir: Path, cmd: str) -> bool:
@@ -431,9 +471,11 @@ def run_one(binp: str, task: dict, mode: str, model: str | None, timeout: int,
             keep: bool = False, worker_model: str | None = None,
             fast: bool = False, think: str | None = None,
             trace_to: Path | None = None, build: dict | None = None,
-            token_budget: int | None = None) -> dict:
+            token_budget: int | None = None, review_thinking: str | None = None) -> dict:
     workdir = setup_workdir(task, seed_memory=mode == "memory",
                             model=model or configured_model(), token_budget=token_budget)
+    if mode == "reviewed":
+        enable_review(workdir, review_thinking)
     # No --approve-all. Unattended, the approval gate refuses instead of asking,
     # and a refusal is an error the model works around, so an attempt stays in
     # its scratch dir. With it, attempts that lost their way read private
@@ -538,7 +580,11 @@ def main() -> int:
     ap.add_argument("--length", choices=["short", "long", "all"], default="all",
                     help="short: seconds-to-a-minute mechanics checks; long: "
                          "long-context runs (tasks declare `length`, default short)")
-    ap.add_argument("--modes", default="raw,guided")
+    ap.add_argument("--modes", default="raw,guided",
+                    help="raw, guided (--until the check), memory, workers, or reviewed "
+                         "(raw with the end-of-turn reviewer on)")
+    ap.add_argument("--review-thinking", metavar="LEVEL",
+                    help="the reviewer's thinking in `reviewed` mode (off, low, medium, ...)")
     ap.add_argument("--model")
     ap.add_argument("--timeout", type=int, default=None,
                     help="override every task's wall-clock safety net (seconds); "
@@ -645,7 +691,7 @@ def main() -> int:
                 trace_to = (traces / f"{task['name']}-{mode}-{i + 1}") if traces else None
                 row = run_one(binp, task, mode, args.model, budget, args.keep,
                               args.worker_model, args.fast, args.think, trace_to, build,
-                              token_budget)
+                              token_budget, args.review_thinking)
                 row["run"] = i
                 rows.append(row)
                 mark = "PASS" if row["passed"] else ("TIME" if row.get("timed_out") else "FAIL")
