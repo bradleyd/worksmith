@@ -25,7 +25,10 @@ Report only problems that matter:
 - a bug the change introduces that will break something;
 - work left half done: a placeholder, a stub, a TODO in new code, a debug print.
 Do not report style, naming, formatting, or things you would merely do differently.
-If a part of the diff is cut off, do not guess about what you cannot see.
+Report only what the diff itself shows. Code that is not in the diff did not
+change and is assumed correct: never report a problem that depends on it (\"if
+test.py still calls the old name\", \"this may break callers\"). If a part of the
+diff is cut off, do not guess about what you cannot see.
 
 Each line of the change is numbered with its line in the new file. Every
 finding must cite one of those numbers as path:line; a finding without a line
