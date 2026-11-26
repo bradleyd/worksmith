@@ -85,6 +85,48 @@ These are release results, not claims of new validation for this Markdown refres
 
 ## Next
 
+- **End-of-turn reviewer (MILESTONES_PLAN.md part 2), measured 2026-11-25/26.**
+  One model call reads the request and the turn's numbered diff (never the
+  transcript) and answers pass or revise with up to five `path:line` findings.
+  The agent checks each, fixes or rejects, and ends with `REVIEW n: fixed |
+  rejected | partly fixed`, which Worksmith records as `review outcome: ...`.
+  Off by default; `[agent] review`, `review-thinking`, `/review`. Tally real
+  sessions with `python3 evals/reviews.py`; evals have a `reviewed` mode.
+
+  Raw against reviewed, 3 attempts each, reviewer at `review-thinking =
+  "medium"`, the model reviewing its own work in a fresh context:
+
+  | | 27B vLLM, short (7) | 27B vLLM, long (3) | 9B local oMLX, short (7) |
+  |---|---|---|---|
+  | passed, raw -> reviewed | 20 -> 20 of 21 | 9 -> 9 of 9 | 18 -> 20 of 21 |
+  | tokens per solved task | 685 -> 2,229 | about 2x, mostly run spread | 1,191 -> 8,367 |
+  | wall time | 263s -> 460s | | 12 -> 50 min |
+  | verdicts on correct work | pass 18 of 18 | pass 6 of 9 | pass 12 of 12 easy runs |
+
+  - The 27B passes everything in both suites, so the reviewer had nothing to
+    rescue there. That suite cannot show a gain on the 27B, only cost.
+  - The 9B gained 2 passes (docx-styling 1 -> 3, recipe-constraints even),
+    which is at the noise floor, but the fixes behind it were real: a recipe
+    with 13 ingredients when 6 to 12 were asked; a docx edit that replaced
+    styles.xml and left a stray document.xml at the root. One recipe run got
+    a pass verdict and still failed the check.
+  - False findings are one kind: guessing about code outside the diff ("if
+    test.py still calls `f`", "`str()` may not give two decimals" when the
+    library's Money type always does). The prompt now says unchanged code is
+    assumed correct (`4eb8868`); the 27B follows it (refactor 3 false -> 0),
+    the 9B does not (5 false, all rejected). Line numbers on a numbered diff
+    work for every model tried.
+  - Cost on the 9B is the thinking budget: every review spent the full 4,096
+    reasoning tokens, pass or not. Try `review-thinking = "low"` there.
+  - Real use (Togmoro, Inkling 2 Mini reviewing the 27B, 7 reviews): all
+    revise, about a third of findings real, and it caught bugs the agent's own
+    passing tests missed; about 38k tokens of follow-up per review.
+
+  **Decision: keep it off by default.** Worth turning on for real work where a
+  second look pays, or on a small model doing judgement-heavy tasks. Next: the
+  9B at `review-thinking = "low"`, and harder task variants so the 27B has
+  something to fail.
+
 - **Failure signatures and eval rounds (branch `failure-signatures`).**
   `evals/failures.py` finds failed turns and reads their cause from recorded
   events; `evals/failure_labels.py` has a model label the behaviour, three
