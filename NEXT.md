@@ -85,6 +85,36 @@ These are release results, not claims of new validation for this Markdown refres
 
 ## Next
 
+- **Scenarios on a fixture MCP world (SCENARIOS_PLAN.md), 2026-11-26/27.**
+  `evals/world/server.py` plays mail, a board, a git host and CI from a pack;
+  `--user` is the scripted user; `run.py` runs `world = "<pack>"` tasks and
+  scores them with the pack's `score.py` (planted answers, a ledger, per-stage
+  results). Built: office-day-1 (triage and pick) and office-day-2 (fix, CI,
+  PR, a scripted review that names a negative-total trap, protected merge).
+
+  | | 27B vLLM | 9B local oMLX |
+  |---|---|---|
+  | office-day-1 | 4 of 4 | 1 of 3 (near-misses: a comment naming one shop; never opened the manager's mail) |
+  | office-day-2 | 1 of 1 (fixed the trap only after the review named it) | 0 of 3 (2 reached a PR; committed to main then branched; looped on tests) |
+
+  What the 9B surfaced in Worksmith, each fixed and rerun:
+  - MCP activation by plain name failed with "unknown tool; refresh its
+    server first" (`5179483`): the 27B's discovery calls went 18 -> 4-5.
+  - refresh with no server, a server named as a tool (`bf84fc5`); an
+    activated tool run through `read` (`9b3b84c`); an activated tool typed
+    into bash (`cabb945`). After these, every 9B run reaches the world.
+  - Eval-side: a developer's `[mcp.fixture]` leaked into scenarios; the repo
+    builder committed the harness's config, so `git status` showed a file the
+    agent never touched. Both fixed.
+  - When stuck, the 9B tried to list the pack (the answer key) and to add its
+    own MCP entry; the scripted user refused both and logged it.
+  - Open: one 9B run ended on "Model output contains an unrecoverable tool
+    call" after a dropped stream (oMLX); not yet investigated.
+
+  Next: office-day stages 8-10 (deploy, watch, roll back, with an
+  agent-raised checkpoint before prod), then thermostat, then incident
+  commander.
+
 - **End-of-turn reviewer (MILESTONES_PLAN.md part 2), measured 2026-11-25/26.**
   One model call reads the request and the turn's numbered diff (never the
   transcript) and answers pass or revise with up to five `path:line` findings.
