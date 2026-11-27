@@ -583,3 +583,85 @@ async fn cancelled_calls_are_uncertain_and_disconnect_clears_activation() {
     assert!(f.call("echo", json!({})).await.is_error);
     f.manager.shutdown().await;
 }
+
+#[tokio::test]
+async fn tools_activate_by_plain_name_and_several_at_once() {
+    // A 27B tried `mail_list_messages` on `world`, was told "unknown tool;
+    // refresh its server first" about a server it had just refreshed, and
+    // spent ten calls finding the full name, then seven activating seven tools.
+    let f = Fixture::new("normal");
+    let out = f
+        .action(json!({"action":"activate","server":"fixture","tool":"echo"}))
+        .await;
+    assert!(out.is_error);
+    assert!(
+        out.content.contains("no catalog yet; refresh it first"),
+        "{}",
+        out.content
+    );
+
+    let out = f
+        .action(json!({"action":"refresh","server":"fixture"}))
+        .await;
+    assert!(!out.is_error, "{}", out.content);
+
+    // A plain name with its server, and several in one call.
+    let out = f
+        .action(json!({"action":"activate","server":"fixture","tools":["echo","large"]}))
+        .await;
+    assert!(!out.is_error, "{}", out.content);
+    assert!(
+        out.content.contains("mcp__fixture__echo: active"),
+        "{}",
+        out.content
+    );
+    assert!(
+        out.content.contains("mcp__fixture__large: active"),
+        "{}",
+        out.content
+    );
+    let active: Vec<String> = f
+        .manager
+        .definitions(&f.ctx)
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
+    assert!(
+        active.contains(&"mcp__fixture__echo".to_string()),
+        "{active:?}"
+    );
+    assert!(
+        active.contains(&"mcp__fixture__large".to_string()),
+        "{active:?}"
+    );
+
+    // A plain name alone works when only one server has it; the full name
+    // still works.
+    assert!(
+        !f.action(json!({"action":"inspect","tool":"echo"}))
+            .await
+            .is_error
+    );
+    assert!(
+        !f.action(json!({"action":"deactivate","tool":"mcp__fixture__large"}))
+            .await
+            .is_error
+    );
+
+    // A wrong name says what the server does have.
+    let out = f
+        .action(json!({"action":"activate","server":"fixture","tool":"ech0"}))
+        .await;
+    assert!(out.is_error);
+    assert!(
+        out.content.contains("has no tool `ech0`") && out.content.contains("echo"),
+        "{}",
+        out.content
+    );
+    let out = f.action(json!({"action":"activate"})).await;
+    assert!(
+        out.is_error && out.content.contains("`tools` for several"),
+        "{}",
+        out.content
+    );
+}

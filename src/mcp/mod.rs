@@ -287,6 +287,46 @@ impl Manager {
         }
     }
 
+    /// Activate one tool by its full catalog name (see [`tool_names`]).
+    fn activate_one(&self, state: &mut State, name: &str) -> Result<String> {
+        let entry = &state.catalog[name];
+        let config = &self.configs[&entry.server];
+        let connection = state
+            .connections
+            .get(&entry.server)
+            .context("server disconnected; refresh first")?;
+        if connection.service.is_closed() || connection.changed.load(Ordering::Acquire) {
+            bail!("stale catalog; refresh and reactivate");
+        }
+        validate_schema(&entry.def.parameters)?;
+        let size = serde_json::to_vec(&entry.def)?.len();
+        if size > config.schema_bytes {
+            bail!(
+                "tool schema/description exceeds {} bytes",
+                config.schema_bytes
+            );
+        }
+        let total = state
+            .active
+            .iter()
+            .filter(|(key, _)| *key != name)
+            .map(|(_, value)| {
+                serde_json::to_vec(&value.def).map_or(usize::MAX, |bytes| bytes.len())
+            })
+            .sum::<usize>();
+        if total.saturating_add(size) > config.active_bytes {
+            bail!(
+                "active schema budget {} bytes exceeded; deactivate tools: {}",
+                config.active_bytes,
+                state.active.keys().cloned().collect::<Vec<_>>().join(", ")
+            );
+        }
+        state.active.insert(name.into(), entry.clone());
+        Ok(format!(
+            "{name}: active from the next request; approval still required"
+        ))
+    }
+
     async fn discover(
         &self,
         state: &mut State,
@@ -318,49 +358,18 @@ impl Manager {
                 )))
             }
             "activate" => {
-                let name = field(args, "tool")?;
-                let entry = state
-                    .catalog
-                    .get(name)
-                    .context("unknown tool; refresh its server first")?;
-                let config = &self.configs[&entry.server];
-                let connection = state
-                    .connections
-                    .get(&entry.server)
-                    .context("server disconnected; refresh first")?;
-                if connection.service.is_closed() || connection.changed.load(Ordering::Acquire) {
-                    bail!("stale catalog; refresh and reactivate");
+                // One call can activate several: the first scenario run spent
+                // seven calls on seven tools, one at a time.
+                let mut done = Vec::new();
+                for name in tool_names(state, args)? {
+                    done.push(self.activate_one(state, &name)?);
                 }
-                validate_schema(&entry.def.parameters)?;
-                let size = serde_json::to_vec(&entry.def)?.len();
-                if size > config.schema_bytes {
-                    bail!(
-                        "tool schema/description exceeds {} bytes",
-                        config.schema_bytes
-                    );
-                }
-                let total = state
-                    .active
-                    .iter()
-                    .filter(|(key, _)| *key != name)
-                    .map(|(_, value)| {
-                        serde_json::to_vec(&value.def).map_or(usize::MAX, |bytes| bytes.len())
-                    })
-                    .sum::<usize>();
-                if total.saturating_add(size) > config.active_bytes {
-                    bail!(
-                        "active schema budget {} bytes exceeded; deactivate tools: {}",
-                        config.active_bytes,
-                        state.active.keys().cloned().collect::<Vec<_>>().join(", ")
-                    );
-                }
-                state.active.insert(name.into(), entry.clone());
-                Ok(ToolOutput::ok(format!(
-                    "{name}: active from the next request; approval still required"
-                )))
+                Ok(ToolOutput::ok(done.join("\n")))
             }
             "deactivate" => {
-                state.active.remove(field(args, "tool")?);
+                for name in tool_names(state, args)? {
+                    state.active.remove(&name);
+                }
                 Ok(ToolOutput::ok("tool deactivated"))
             }
             "read" => {
@@ -370,11 +379,8 @@ impl Manager {
                 Ok(ToolOutput::ok(store.page(handle, offset)?))
             }
             "inspect" => {
-                let entry = state
-                    .catalog
-                    .get(field(args, "tool")?)
-                    .context("unknown tool; refresh first")?;
-                let text = serde_json::to_string(&entry.def)?;
+                let name = tool_names(state, args)?.remove(0);
+                let text = serde_json::to_string(&state.catalog[&name].def)?;
                 Ok(store_result(state, text, false))
             }
             "list" => {
@@ -869,10 +875,79 @@ fn validate_schema(schema: &Value) -> Result<()> {
     Ok(())
 }
 
+/// The full catalog names an `mcp` call means: `tool`, `tools`, or both. A
+/// plain name works with `server` (`mail_list_messages` on `world`), or alone
+/// when exactly one server has a tool by that name. Measured: a 27B tried the
+/// plain name, was told "unknown tool; refresh its server first" about a server
+/// it had just refreshed, and spent ten calls finding the `mcp__world__` form.
+fn tool_names(state: &State, args: &Value) -> Result<Vec<String>> {
+    let mut asked: Vec<&str> = Vec::new();
+    if let Some(one) = args.get("tool").and_then(Value::as_str) {
+        asked.push(one);
+    }
+    if let Some(many) = args.get("tools").and_then(Value::as_array) {
+        asked.extend(many.iter().filter_map(Value::as_str));
+    }
+    if asked.is_empty() {
+        bail!("name the tool: `tool`, or `tools` for several");
+    }
+    let server = args.get("server").and_then(Value::as_str);
+    asked
+        .iter()
+        .map(|name| resolve_tool(state, server, name))
+        .collect()
+}
+
+fn resolve_tool(state: &State, server: Option<&str>, name: &str) -> Result<String> {
+    if state.catalog.contains_key(name) {
+        return Ok(name.to_string());
+    }
+    if let Some(server) = server {
+        let full = format!("mcp__{server}__{name}");
+        if state.catalog.contains_key(&full) {
+            return Ok(full);
+        }
+        let theirs: Vec<&str> = state
+            .catalog
+            .values()
+            .filter(|e| e.server == server)
+            .map(|e| e.remote.as_str())
+            .collect();
+        if theirs.is_empty() {
+            bail!("`{server}` has no catalog yet; refresh it first");
+        }
+        bail!(
+            "`{server}` has no tool `{name}`; it has: {}",
+            theirs.join(", ")
+        );
+    }
+    let suffix = format!("__{name}");
+    let found: Vec<&String> = state
+        .catalog
+        .keys()
+        .filter(|k| k.ends_with(&suffix))
+        .collect();
+    match found.as_slice() {
+        [one] => Ok((*one).clone()),
+        [] if state.catalog.is_empty() => bail!("no tool `{name}`; refresh a server first"),
+        [] => bail!(
+            "no tool `{name}`; known tools: {}",
+            state.catalog.keys().cloned().collect::<Vec<_>>().join(", ")
+        ),
+        many => bail!(
+            "`{name}` is on several servers; give `server` or the full name: {}",
+            many.iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
 fn discovery_def() -> ToolDef {
-    ToolDef { name: "mcp".into(), description: "Discover configured parent MCP tools. Refresh starts a server after launch approval. Activate selects a native schema for the next request, not permission. Read retrieves a stored result without replay.".into(), parameters: json!({"type":"object","properties":{
+    ToolDef { name: "mcp".into(), description: "Discover configured parent MCP tools. Refresh starts a server after launch approval. Activate selects native schemas for the next request (one `tool`, or several `tools`, by plain name with `server`), not permission. Read retrieves a stored result without replay.".into(), parameters: json!({"type":"object","properties":{
         "action":{"type":"string","enum":["list","refresh","inspect","activate","deactivate","read","disconnect"]},
-        "server":{"type":"string"},"tool":{"type":"string"},"query":{"type":"string"},"handle":{"type":"string"},"offset":{"type":"integer","minimum":0,"description":"Byte offset; defaults to 0. Offsets inside UTF-8 characters round back safely. Follow next_offset; stop when eof=true."}},"required":["action"],"additionalProperties":false}) }
+        "server":{"type":"string"},"tool":{"type":"string","description":"A tool's plain name with `server`, or its full mcp__server__tool name."},"tools":{"type":"array","items":{"type":"string"},"description":"Several tools at once, for activate and deactivate."},"query":{"type":"string"},"handle":{"type":"string"},"offset":{"type":"integer","minimum":0,"description":"Byte offset; defaults to 0. Offsets inside UTF-8 characters round back safely. Follow next_offset; stop when eof=true."}},"required":["action"],"additionalProperties":false}) }
 }
 
 fn record(
