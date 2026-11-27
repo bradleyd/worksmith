@@ -214,11 +214,17 @@ def write(workdir: Path, files: dict):
 
 def build(workdir: Path):
     git(workdir, "init", "-q", "-b", "main", date="2026-11-02T10:00:00")
+    # The eval harness keeps its own config and home in the workdir. Outside
+    # the repo's history and out of `git status`: committed, they showed up
+    # as a file the agent never touched, and one run "fixed" it with restore.
+    exclude = workdir / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    exclude.write_text(".worksmith/\n.worksmith-home/\n")
     write(workdir, FILES_V1)
-    git(workdir, "add", "-A", date="2026-11-02T10:00:00")
+    git(workdir, "add", *FILES_V1, date="2026-11-02T10:00:00")
     git(workdir, "commit", "-q", "-m", "Orders: carts, percent promo codes, pricing", date="2026-11-02T10:00:00")
     write(workdir, RELEASE)
-    git(workdir, "add", "-A", date="2026-11-20T15:30:00")
+    git(workdir, "add", *RELEASE, date="2026-11-20T15:30:00")
     git(workdir, "commit", "-q", "-m", "Release 2026.11.20: fixed-amount promo codes; codes stored lowercased",
         date="2026-11-20T15:30:00")
 
