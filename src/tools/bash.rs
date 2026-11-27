@@ -130,7 +130,21 @@ impl Tool for BashTool {
         if body.is_empty() {
             body.push_str("(no output)");
         }
-        let body = format!("exit code: {code}\n{body}");
+        let mut body = format!("exit code: {code}\n{body}");
+        // An activated MCP tool is a tool, not a program. A 9B, told to "call
+        // it directly", typed `mcp__world__board_list_tickets` into bash four
+        // times and got "command not found" each time.
+        if code == 127
+            && let Some(name) = command
+                .split_whitespace()
+                .next()
+                .filter(|w| w.starts_with("mcp__"))
+        {
+            body.push_str(&format!(
+                "\n`{name}` is a tool, not a shell command: call it the way you call `bash`, \
+                 as its own tool call, with its arguments as JSON."
+            ));
+        }
 
         if output.status.success() {
             ToolOutput::ok(body)
@@ -158,6 +172,14 @@ mod kill_tests {
         assert!(out.content.contains("exit code: 127"));
         assert!(out.content.contains("command not found"));
         assert!(!dir.path().join("second-check").exists());
+        let out = BashTool
+            .run(json!({"command": "mcp__world__board_list_tickets"}), &ctx)
+            .await;
+        assert!(
+            out.content.contains("is a tool, not a shell command"),
+            "{}",
+            out.content
+        );
         for command in ["printf 'ok\\n' | cat", "false | cat || true"] {
             let out = BashTool.run(json!({"command": command}), &ctx).await;
             assert!(!out.is_error, "{}", out.content);

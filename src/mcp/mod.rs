@@ -327,8 +327,8 @@ impl Manager {
         }
         state.active.insert(name.into(), entry.clone());
         Ok(format!(
-            "{name}: active from your next step. Call it directly as a tool named `{name}` (not \
-             through `mcp`); approval still required"
+            "{name}: active from your next step. It is now one of your tools: call `{name}` the way you \
+             call `read` or `bash` (not through `mcp`, not as a shell command); approval still required"
         ))
     }
 

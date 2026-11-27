@@ -679,7 +679,7 @@ async fn tools_activate_by_plain_name_and_several_at_once() {
         .await;
     assert!(
         out.content
-            .contains("Call it directly as a tool named `mcp__fixture__echo`"),
+            .contains("It is now one of your tools: call `mcp__fixture__echo`"),
         "{}",
         out.content
     );
