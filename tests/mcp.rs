@@ -600,10 +600,25 @@ async fn tools_activate_by_plain_name_and_several_at_once() {
         out.content
     );
 
+    // The server's name where a tool's belongs says so, even before refresh.
     let out = f
-        .action(json!({"action":"refresh","server":"fixture"}))
+        .action(json!({"action":"activate","tools":["fixture"]}))
         .await;
+    assert!(out.is_error);
+    assert!(
+        out.content.contains("`fixture` is a server, not a tool"),
+        "{}",
+        out.content
+    );
+
+    // With one server, refresh needs no name.
+    let out = f.action(json!({"action":"refresh"})).await;
     assert!(!out.is_error, "{}", out.content);
+    assert!(
+        out.content.starts_with("fixture: connected"),
+        "{}",
+        out.content
+    );
 
     // A plain name with its server, and several in one call.
     let out = f

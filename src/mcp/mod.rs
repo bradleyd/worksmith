@@ -287,6 +287,10 @@ impl Manager {
         }
     }
 
+    fn server_names(&self) -> Vec<&str> {
+        self.configs.keys().map(String::as_str).collect()
+    }
+
     /// Activate one tool by its full catalog name (see [`tool_names`]).
     fn activate_one(&self, state: &mut State, name: &str) -> Result<String> {
         let entry = &state.catalog[name];
@@ -351,7 +355,21 @@ impl Manager {
                 Ok(ToolOutput::ok("MCP servers stopped; tools deactivated"))
             }
             "refresh" => {
-                let server = field(args, "server")?;
+                // With one server there is nothing to choose; with several the
+                // error names them. A 9B called refresh with no server, got
+                // "missing server", and never found out what to put there.
+                let enabled: Vec<&str> = self
+                    .configs
+                    .iter()
+                    .filter(|(_, c)| c.enabled)
+                    .map(|(n, _)| n.as_str())
+                    .collect();
+                let server = match args.get("server").and_then(Value::as_str) {
+                    Some(s) => s,
+                    None if enabled.len() == 1 => enabled[0],
+                    None if enabled.is_empty() => bail!("no MCP servers are enabled"),
+                    None => bail!("refresh needs `server`: one of {}", enabled.join(", ")),
+                };
                 self.refresh(state, server, ctx).await?;
                 Ok(ToolOutput::ok(format!(
                     "{server}: connected; catalog refreshed. Tools require explicit activation and approval."
@@ -361,13 +379,13 @@ impl Manager {
                 // One call can activate several: the first scenario run spent
                 // seven calls on seven tools, one at a time.
                 let mut done = Vec::new();
-                for name in tool_names(state, args)? {
+                for name in tool_names(state, args, &self.server_names())? {
                     done.push(self.activate_one(state, &name)?);
                 }
                 Ok(ToolOutput::ok(done.join("\n")))
             }
             "deactivate" => {
-                for name in tool_names(state, args)? {
+                for name in tool_names(state, args, &self.server_names())? {
                     state.active.remove(&name);
                 }
                 Ok(ToolOutput::ok("tool deactivated"))
@@ -379,7 +397,7 @@ impl Manager {
                 Ok(ToolOutput::ok(store.page(handle, offset)?))
             }
             "inspect" => {
-                let name = tool_names(state, args)?.remove(0);
+                let name = tool_names(state, args, &self.server_names())?.remove(0);
                 let text = serde_json::to_string(&state.catalog[&name].def)?;
                 Ok(store_result(state, text, false))
             }
@@ -880,7 +898,7 @@ fn validate_schema(schema: &Value) -> Result<()> {
 /// when exactly one server has a tool by that name. Measured: a 27B tried the
 /// plain name, was told "unknown tool; refresh its server first" about a server
 /// it had just refreshed, and spent ten calls finding the `mcp__world__` form.
-fn tool_names(state: &State, args: &Value) -> Result<Vec<String>> {
+fn tool_names(state: &State, args: &Value, servers: &[&str]) -> Result<Vec<String>> {
     let mut asked: Vec<&str> = Vec::new();
     if let Some(one) = args.get("tool").and_then(Value::as_str) {
         asked.push(one);
@@ -894,13 +912,24 @@ fn tool_names(state: &State, args: &Value) -> Result<Vec<String>> {
     let server = args.get("server").and_then(Value::as_str);
     asked
         .iter()
-        .map(|name| resolve_tool(state, server, name))
+        .map(|name| resolve_tool(state, server, name, servers))
         .collect()
 }
 
-fn resolve_tool(state: &State, server: Option<&str>, name: &str) -> Result<String> {
+fn resolve_tool(
+    state: &State,
+    server: Option<&str>,
+    name: &str,
+    servers: &[&str],
+) -> Result<String> {
     if state.catalog.contains_key(name) {
         return Ok(name.to_string());
+    }
+    if servers.contains(&name) {
+        bail!(
+            "`{name}` is a server, not a tool: refresh it (server: {name}), then activate its \
+             tools by name"
+        );
     }
     if let Some(server) = server {
         let full = format!("mcp__{server}__{name}");
