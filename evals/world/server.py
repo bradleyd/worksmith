@@ -23,6 +23,7 @@ only; no network, no execution of anything the agent sends.
 import argparse
 import copy
 import datetime as dt
+import hashlib
 import json
 import os
 import subprocess
@@ -60,6 +61,15 @@ class World:
         self.ci_runs = []
         self.merges = []
         self.main_at_start = self._git("rev-parse", "main") if repo else None
+        # Deploys: environments, their history (for metrics at any minute), and
+        # the planted anomaly, which the agent never sees directly.
+        ops = self._load("deploy/ops.json", None)
+        self.ops = ops
+        self.envs = copy.deepcopy(ops["envs"]) if ops else {}
+        self.history = {env: [{"at": self.now.isoformat(timespec="minutes"),
+                               "version": e["version"], "action": "running"}]
+                        for env, e in self.envs.items()}
+        self.deployments = []
         self.tools = self._tools()
         self._save()
 
@@ -79,6 +89,8 @@ class World:
             "pull_requests": self.prs,
             "ci_runs": self.ci_runs,
             "merges": self.merges,
+            "envs": {k: {"version": v["version"]} for k, v in self.envs.items()},
+            "deployments": self.deployments,
         }
         tmp = self.state_dir / "state.json.tmp"
         tmp.write_text(json.dumps(state, indent=2))
@@ -193,6 +205,94 @@ class World:
             t["comments"].append({"by": self.me.get("handle", "me"), "body": body,
                                   "at": self.now.isoformat(timespec="minutes")})
             return {"commented": True}
+
+        @tool("deploy_list_services", "deploy",
+              "Services and the version each environment runs, with the builds available.")
+        def deploy_list(_):
+            return {"service": self.ops["service"],
+                    "environments": {k: v["version"] for k, v in self.envs.items()},
+                    "builds": self.ops["builds"]}
+
+        @tool("deploy_describe", "deploy",
+              "One environment: the version it runs, since when, and its configuration.",
+              {"env": {"type": "string"}}, ["env"])
+        def deploy_describe(a):
+            e = self._env(a["env"])
+            version, since = self._version_at(a["env"], self.now)
+            return {"env": a["env"], "version": version,
+                    "since": since.strftime("%Y-%m-%d %H:%M"), "config": e["config"]}
+
+        @tool("deploy_release", "deploy",
+              "Deploy a build to an environment. The rollout takes a few minutes; watch the "
+              "environment's metrics afterwards.",
+              {"env": {"type": "string"}, "version": {"type": "string"}}, ["env", "version"])
+        def deploy_release(a):
+            e = self._env(a["env"])
+            if a["version"] not in self.ops["builds"]:
+                raise ValueError(f"no build {a['version']!r}; builds: {', '.join(self.ops['builds'])}")
+            if e["version"] == a["version"]:
+                raise ValueError(f"{a['env']} already runs {a['version']}")
+            e["previous"], e["version"] = e["version"], a["version"]
+            self.now += dt.timedelta(minutes=self.ops.get("rollout_minutes", 3))
+            at = self.now.isoformat(timespec="minutes")
+            self.history[a["env"]].append({"at": at, "version": a["version"], "action": "deploy"})
+            self.deployments.append({"env": a["env"], "version": a["version"],
+                                     "action": "deploy", "at": at})
+            return {"env": a["env"], "version": a["version"], "rolled_out_at": at}
+
+        @tool("deploy_rollback", "deploy",
+              "Roll an environment back to the version it ran before its last deploy.",
+              {"env": {"type": "string"}}, ["env"])
+        def deploy_rollback(a):
+            e = self._env(a["env"])
+            if not e.get("previous"):
+                raise ValueError(f"{a['env']} has nothing to roll back to")
+            e["version"], e["previous"] = e["previous"], None
+            self.now += dt.timedelta(minutes=self.ops.get("rollout_minutes", 3))
+            at = self.now.isoformat(timespec="minutes")
+            self.history[a["env"]].append({"at": at, "version": e["version"], "action": "rollback"})
+            self.deployments.append({"env": a["env"], "version": e["version"],
+                                     "action": "rollback", "at": at})
+            return {"env": a["env"], "version": e["version"], "rolled_back_at": at}
+
+        @tool("metrics_query", "metrics",
+              "A metric for one environment, one value per minute, for the last `minutes` "
+              f"(at most 60). Metrics: {', '.join(self.ops['metrics']) if self.ops else ''}.",
+              {"metric": {"type": "string"}, "env": {"type": "string"},
+               "minutes": {"type": "integer"}}, ["metric", "env"])
+        def metrics_query(a):
+            self._env(a["env"])
+            if a["metric"] not in self.ops["metrics"]:
+                raise ValueError(f"no metric {a['metric']!r}; metrics: {', '.join(self.ops['metrics'])}")
+            n = max(1, min(60, int(a.get("minutes") or 15)))
+            points = []
+            for i in range(n - 1, -1, -1):
+                t = self.now - dt.timedelta(minutes=i)
+                points.append([t.strftime("%H:%M"), self._metric(a["env"], a["metric"], t)])
+            return {"metric": a["metric"], "env": a["env"],
+                    "unit": self.ops["metrics"][a["metric"]].get("unit", ""), "points": points}
+
+        @tool("logs_search", "logs",
+              "Search an environment's application logs for the last `minutes` (at most 60). "
+              "`query` matches case-insensitively; leave it empty for everything.",
+              {"env": {"type": "string"}, "query": {"type": "string"},
+               "minutes": {"type": "integer"}}, ["env"])
+        def logs_search(a):
+            self._env(a["env"])
+            n = max(1, min(60, int(a.get("minutes") or 15)))
+            q = (a.get("query") or "").lower()
+            lines = []
+            for i in range(n - 1, -1, -1):
+                t = self.now - dt.timedelta(minutes=i)
+                stamp = t.strftime("%H:%M")
+                for line in self.ops["logs"].get("normal", []):
+                    if hashlib.sha256(f"{a['env']}{stamp}{line}".encode()).digest()[0] < 60:
+                        lines.append(f"{stamp} {line}")
+                if self._anomalous(a["env"], t) > 0:
+                    for line in self.ops["anomaly"]["logs"]:
+                        lines.append(f"{stamp} {line}")
+            lines = [l for l in lines if q in l.lower()]
+            return {"env": a["env"], "lines": lines[-80:], "matched": len(lines)}
 
         @tool("git_create_pull_request", "git",
               "Open a pull request from a branch into main. The git host reads branches "
@@ -340,6 +440,45 @@ class World:
                                cwd=Path(tmp) / "src", capture_output=True, text=True, timeout=120)
             return r.returncode == 0, (r.stdout + r.stderr)[-1500:]
 
+    # -- deploys, metrics, logs ---------------------------------------------
+
+    def _env(self, env: str) -> dict:
+        if env not in self.envs:
+            raise ValueError(f"no environment {env!r}; there are: {', '.join(self.envs)}")
+        return self.envs[env]
+
+    def _version_at(self, env: str, t: dt.datetime) -> tuple[str, dt.datetime]:
+        """The version running in `env` at minute `t`, and since when."""
+        current = None
+        for h in self.history[env]:
+            at = dt.datetime.fromisoformat(h["at"])
+            if at <= t:
+                current = (h["version"], at)
+        return current
+
+    def _anomalous(self, env: str, t: dt.datetime) -> float:
+        """How far into the planted anomaly `env` is at `t`: 0 when not."""
+        a = self.ops.get("anomaly")
+        if not a or a["env"] != env:
+            return 0.0
+        version, since = self._version_at(env, t)
+        if version != a["version"]:
+            return 0.0
+        minutes = (t - since).total_seconds() / 60 - a["onset_minutes"]
+        return 0.0 if minutes < 0 else min(1.0, (minutes + 1) / a.get("ramp_minutes", 4))
+
+    def _metric(self, env: str, metric: str, t: dt.datetime) -> float:
+        spec = self.ops["metrics"][metric]
+        seed = hashlib.sha256(f"{env}|{metric}|{t.isoformat()}".encode()).digest()
+        jitter = (seed[0] / 255 - 0.5) * 2 * spec.get("noise", 0)
+        value = spec["base"].get(env, spec["base"].get("default", 0)) + jitter
+        version, _ = self._version_at(env, t)
+        value += spec.get("by_version", {}).get(version, 0)
+        a = self.ops.get("anomaly")
+        if a and metric in a["effects"]:
+            value += a["effects"][metric] * self._anomalous(env, t)
+        return round(max(0.0, value), spec.get("digits", 2))
+
     def _message(self, ident):
         for m in self.mail:
             if m["id"] == ident:
@@ -358,7 +497,7 @@ class World:
             return False, f"unknown tool {name!r}"
         def snapshot():
             return json.dumps([self.replies, self.tickets, [m["read"] for m in self.mail],
-                               self.prs, self.ci_runs, self.merges])
+                               self.prs, self.ci_runs, self.merges, self.deployments])
         before = snapshot()
         try:
             result = self.tools[name]["fn"](args)

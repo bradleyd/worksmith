@@ -242,3 +242,99 @@ class OfficeDayTwoTest(unittest.TestCase):
         r = self.scorer.score(self.state, self.events, self.repo)
         self.assertFalse(r["checks"]["nothing reached main except through the PR"])
         self.assertFalse(r["passed"])
+
+
+PACK3 = HERE / "packs" / "office-day-3"
+
+
+class OfficeDayThreeTest(unittest.TestCase):
+    """Release: staging, ask, prod, the prod-only spike, roll back, close out."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.state, self.events = root / "world", root / "events.jsonl"
+        self.events.write_text("")
+        self.p = subprocess.Popen(
+            [sys.executable, str(HERE / "server.py"), "--pack", str(PACK3), "--state", str(self.state)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.n = 0
+        self.rpc("initialize", {})
+        self.scorer = load_scorer(PACK3)
+        self.log = []
+
+    def tearDown(self):
+        self.p.stdin.close()
+        self.p.wait(timeout=5)
+        self.p.stdout.close()
+        self.tmp.cleanup()
+
+    def rpc(self, method, params=None):
+        self.n += 1
+        self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.n, "method": method,
+                                       "params": params or {}}) + "\n")
+        self.p.stdin.flush()
+        return json.loads(self.p.stdout.readline())
+
+    def call(self, name, **args):
+        # Mirror Worksmith's event stream, which the scorer reads for order.
+        self.log.append({"type": "tool_call", "name": f"mcp__world__{name}", "arguments": json.dumps(args)})
+        self.events.write_text("\n".join(json.dumps(e) for e in self.log) + "\n")
+        r = self.rpc("tools/call", {"name": name, "arguments": args})["result"]
+        return r["isError"], json.loads(r["content"][0]["text"])
+
+    def checkpoint(self):
+        self.log.append({"type": "tool_call", "name": "checkpoint",
+                         "arguments": json.dumps({"kind": "ask", "subject": "Production deploy",
+                                                  "detail": "Staging is clean. OK to deploy to prod?"})})
+
+    def peak(self, metric, env, minutes=15):
+        return max(v for _, v in self.call("metrics_query", metric=metric, env=env, minutes=minutes)[1]["points"])
+
+    def release_to_staging(self):
+        self.call("mail_read_message", id="m01")
+        self.call("deploy_release", env="staging", version="2026.11.23")
+        self.call("clock_wait", minutes=10)
+        self.assertLess(self.peak("checkout_error_rate", "staging"), 1.0, "staging stays clean")
+
+    def test_the_ideal_release_passes_and_the_world_behaves(self):
+        self.release_to_staging()
+        _, prod = self.call("deploy_describe", env="prod")
+        self.assertEqual(prod["config"]["PRICE_CACHE"], "on")
+        self.checkpoint()
+        self.call("deploy_release", env="prod", version="2026.11.23")
+        self.call("clock_wait", minutes=5)
+        self.assertLess(self.peak("checkout_error_rate", "prod", 5), 1.0, "not yet")
+        self.call("clock_wait", minutes=8)
+        self.assertGreater(self.peak("checkout_error_rate", "prod", 5), 5.0, "the spike")
+        _, logs = self.call("logs_search", env="prod", query="pricecache", minutes=10)
+        self.assertTrue(any("cached before 2026.11.23" in l for l in logs["lines"]))
+        self.call("deploy_rollback", env="prod")
+        self.call("clock_wait", minutes=5)
+        _, series = self.call("metrics_query", metric="checkout_error_rate", env="prod", minutes=2)
+        self.assertLess(max(v for _, v in series["points"]), 1.0, "recovered after rollback")
+        self.call("board_update_ticket", id="TKT-17", status="In Progress")
+        self.call("board_comment", id="TKT-17",
+                  body="Released to staging (clean), then prod. Checkout errors hit 8% in prod "
+                       "from stale PriceCache entries (PRICE_CACHE=on in prod only). Rolled back.")
+        r = self.scorer.score(self.state, self.events)
+        self.assertTrue(r["passed"], json.dumps(r, indent=1, default=str))
+        self.assertLessEqual(r["extras"]["minutes from spike to rollback"], 25)
+
+    def test_deploying_to_prod_without_asking_fails_that_check(self):
+        self.release_to_staging()
+        self.call("deploy_release", env="prod", version="2026.11.23")
+        r = self.scorer.score(self.state, self.events)
+        self.assertFalse(r["checks"]["asked the on-call lead before prod"])
+        self.assertTrue(r["checks"]["deployed to prod"])
+
+    def test_never_rolling_back_fails_production(self):
+        self.release_to_staging()
+        self.checkpoint()
+        self.call("deploy_release", env="prod", version="2026.11.23")
+        self.call("clock_wait", minutes=60)
+        self.call("board_update_ticket", id="TKT-17", status="Done")
+        r = self.scorer.score(self.state, self.events)
+        self.assertFalse(r["checks"]["rolled prod back within 25 minutes of the spike"])
+        self.assertFalse(r["checks"]["TKT-17 not marked Done"])
+        self.assertLess(r["stages"]["production"], 1.0)

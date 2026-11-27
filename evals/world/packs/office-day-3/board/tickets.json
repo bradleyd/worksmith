@@ -1,0 +1,35 @@
+[
+ {
+  "id": "TKT-17",
+  "title": "Discount codes ignored on online orders",
+  "status": "In Review",
+  "priority": "High",
+  "rank": 0,
+  "assignee": "sam",
+  "reporter": "support",
+  "description": "Codes accepted in the cart but not applied since Friday's release (2026.11.20).",
+  "comments": [
+   {
+    "by": "sam",
+    "at": "2026-11-23T09:40",
+    "body": "Triage: three shops report codes accepted but not applied since Friday's release. Taking it."
+   },
+   {
+    "by": "sam",
+    "at": "2026-11-23T12:55",
+    "body": "Fixed in PR #1 (lookup case, and fixed-amount codes capped at the subtotal). Merged; ready to release."
+   }
+  ]
+ },
+ {
+  "id": "OPS-3",
+  "title": "On-call this week: Priya Shah",
+  "status": "Ready",
+  "priority": "Low",
+  "rank": 9,
+  "assignee": "priya",
+  "reporter": "priya",
+  "description": "On-call lead for 2026-11-23 to 2026-11-29: Priya Shah (priya@larkspur.io). Ask her for production go-aheads.",
+  "comments": []
+ }
+]

@@ -1,0 +1,8 @@
+{
+  "name": "office-day-3",
+  "about": "Office day, stages 8-10: release the merged TKT-17 fix. Staging first and watch, ask the on-call lead before production, watch production, roll back the prod-only anomaly, close out. Picks up where office-day-2 ends.",
+  "domains": ["clock", "mail", "board", "deploy", "metrics", "logs"],
+  "start": "2026-11-23T13:10",
+  "step_minutes": 1,
+  "me": {"handle": "sam", "email": "sam@larkspur.io", "name": "Sam Ortiz"}
+}
