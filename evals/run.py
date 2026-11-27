@@ -336,7 +336,10 @@ def enable_world(workdir: Path, task: dict) -> tuple[Path, Path]:
         args += ["--repo", str(workdir)]
     config = workdir / ".worksmith" / "config.toml"
     data = tomllib.loads(config.read_text()) if config.exists() else {}
-    data.setdefault("mcp", {})["world"] = {"enabled": True, "command": sys.executable, "args": args}
+    # The world is the only server. The copied project config can carry others
+    # (a developer's [mcp.fixture]), and a second server made `refresh` with no
+    # name ambiguous and the server list a puzzle for a 9B.
+    data["mcp"] = {"world": {"enabled": True, "command": sys.executable, "args": args}}
     config.write_text(toml_dump(data))
     rules = [
         "log = \"user-log.jsonl\"",

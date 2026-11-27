@@ -106,6 +106,11 @@ def main() -> int:
     ap.add_argument("--events", type=Path, required=True)
     ap.add_argument("--repo", type=Path, required=True)
     args = ap.parse_args()
+    if not (args.state / "state.json").exists():
+        # The world never started: the agent never refreshed the server.
+        print(json.dumps({"scenario": "office-day-2", "error": "the world never started", "checks": {},
+                          "stages": {}, "passed": False}))
+        return 1
     result = score(args.state, args.events, args.repo)
     print(json.dumps(result, indent=2))
     return 0 if result["passed"] else 1
