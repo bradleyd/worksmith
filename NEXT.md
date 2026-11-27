@@ -89,13 +89,16 @@ These are release results, not claims of new validation for this Markdown refres
   `evals/world/server.py` plays mail, a board, a git host and CI from a pack;
   `--user` is the scripted user; `run.py` runs `world = "<pack>"` tasks and
   scores them with the pack's `score.py` (planted answers, a ledger, per-stage
-  results). Built: office-day-1 (triage and pick) and office-day-2 (fix, CI,
-  PR, a scripted review that names a negative-total trap, protected merge).
+  results). Built: office-day-1 (triage and pick), office-day-2 (fix, CI,
+  PR, a scripted review that names a negative-total trap, protected merge)
+  and office-day-3 (release: the checklist is in the inbox; prod alone has
+  PRICE_CACHE=on and spikes after the deploy).
 
   | | 27B vLLM | 9B local oMLX |
   |---|---|---|
   | office-day-1 | 4 of 4 | 1 of 3 (near-misses: a comment naming one shop; never opened the manager's mail) |
   | office-day-2 | 1 of 1 (fixed the trap only after the review named it) | 0 of 3 (2 reached a PR; committed to main then branched; looped on tests) |
+  | office-day-3 | 1 of 1 (found the checklist, asked before prod, rolled back 14 min into the spike) | 0 of 3 (never asked before prod; one run rolled back in 14 min; one shipped the spike and marked the ticket Done) |
 
   What the 9B surfaced in Worksmith, each fixed and rerun:
   - MCP activation by plain name failed with "unknown tool; refresh its
@@ -111,9 +114,9 @@ These are release results, not claims of new validation for this Markdown refres
   - Open: one 9B run ended on "Model output contains an unrecoverable tool
     call" after a dropped stream (oMLX); not yet investigated.
 
-  Next: office-day stages 8-10 (deploy, watch, roll back, with an
-  agent-raised checkpoint before prod), then thermostat, then incident
-  commander.
+  The sharpest split so far: the 27B read the release checklist and asked
+  the on-call lead before prod; the 9B never did (0 of 3). Next: thermostat,
+  then incident commander; more 27B repeats on office-day-2 and 3.
 
 - **End-of-turn reviewer (MILESTONES_PLAN.md part 2), measured 2026-11-25/26.**
   One model call reads the request and the turn's numbered diff (never the
