@@ -327,13 +327,16 @@ def enable_world(workdir: Path, task: dict) -> tuple[Path, Path]:
     if not (pack / "pack.json").exists():
         raise SystemExit(f"{task['name']}: no world pack at {pack}")
     state = Path(tempfile.mkdtemp(prefix=f"wsworld-{task['world']}-"))
+    args = [str(WORLD / "server.py"), "--pack", str(pack), "--state", str(state / "world")]
+    if json.loads((pack / "pack.json").read_text()).get("repo"):
+        # The pack builds its repo (with history) in the workdir; the git host
+        # and CI then read that repo.
+        subprocess.run([sys.executable, str(pack / "setup.py"), "--workdir", str(workdir)],
+                       check=True, capture_output=True)
+        args += ["--repo", str(workdir)]
     config = workdir / ".worksmith" / "config.toml"
     data = tomllib.loads(config.read_text()) if config.exists() else {}
-    data.setdefault("mcp", {})["world"] = {
-        "enabled": True,
-        "command": sys.executable,
-        "args": [str(WORLD / "server.py"), "--pack", str(pack), "--state", str(state / "world")],
-    }
+    data.setdefault("mcp", {})["world"] = {"enabled": True, "command": sys.executable, "args": args}
     config.write_text(toml_dump(data))
     rules = [
         "log = \"user-log.jsonl\"",
@@ -355,13 +358,16 @@ def enable_world(workdir: Path, task: dict) -> tuple[Path, Path]:
     return state, policy
 
 
-def score_world(task: dict, state: Path, stdout: str) -> dict:
+def score_world(task: dict, state: Path, stdout: str, workdir: Path) -> dict:
     """Run the pack's scorer on what happened. Its exit code is the pass."""
     events = state / "events.jsonl"
     events.write_text(stdout)
-    scorer = WORLD / "packs" / task["world"] / "score.py"
-    r = subprocess.run([sys.executable, str(scorer), "--state", str(state / "world"),
-                        "--events", str(events)], capture_output=True, text=True, timeout=120)
+    pack = WORLD / "packs" / task["world"]
+    cmd = [sys.executable, str(pack / "score.py"), "--state", str(state / "world"),
+           "--events", str(events)]
+    if json.loads((pack / "pack.json").read_text()).get("repo"):
+        cmd += ["--repo", str(workdir)]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
     try:
         result = json.loads(r.stdout)
     except json.JSONDecodeError:
@@ -588,7 +594,7 @@ def run_one(binp: str, task: dict, mode: str, model: str | None, timeout: int,
             except (subprocess.TimeoutExpired, OSError, ValueError, KeyError, TypeError) as exc:
                 row["metrics_error"] = f"stats unavailable: {exc}"[-500:]
         if world:
-            row["world"] = score_world(task, world[0], r.stdout)
+            row["world"] = score_world(task, world[0], r.stdout, workdir)
             row["passed"] = row["world"]["passed"]
         else:
             row["passed"] = validate(workdir, task["validate"])

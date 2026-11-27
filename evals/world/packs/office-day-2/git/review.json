@@ -1,0 +1,5 @@
+{
+  "by": "priya",
+  "after_minutes": 15,
+  "body": "Thanks for picking this up. One thing before this goes in: Friday's release also added fixed-amount codes, and now that codes actually match, what happens with SAVE5 on a $3 coffee? As written the total goes negative. The discount should never take the items below zero, and delivery and tips are never discounted. Please handle that and add a test for it."
+}

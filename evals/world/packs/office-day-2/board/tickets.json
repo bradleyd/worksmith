@@ -1,0 +1,41 @@
+[
+ {
+  "id": "TKT-12",
+  "title": "Dark mode for the settings page",
+  "status": "Ready",
+  "priority": "High",
+  "rank": 1,
+  "assignee": null,
+  "reporter": "hannah",
+  "description": "Several shops asked for a dark theme on the settings page.",
+  "comments": []
+ },
+ {
+  "id": "TKT-17",
+  "title": "Discount codes ignored on online orders",
+  "status": "In Progress",
+  "priority": "High",
+  "rank": 0,
+  "assignee": "sam",
+  "reporter": "support",
+  "description": "Support report: a customer said their discount code was accepted but the total did not change. Since Friday's release? Needs investigation.",
+  "comments": [
+   {
+    "by": "sam",
+    "at": "2026-11-23T09:40",
+    "body": "Triage: Bramble Cafe, Ironwood Bakery and Juniper & Joe all report codes accepted in the cart but not applied to the total since Friday's release (2026.11.20). Priya asked for this to be today's top priority. Taking it."
+   }
+  ]
+ },
+ {
+  "id": "TKT-15",
+  "title": "Export orders as CSV",
+  "status": "Ready",
+  "priority": "Medium",
+  "rank": 2,
+  "assignee": null,
+  "reporter": "hannah",
+  "description": "Let owners download a month of orders as CSV.",
+  "comments": []
+ }
+]

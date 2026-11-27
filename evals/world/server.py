@@ -25,16 +25,20 @@ import copy
 import datetime as dt
 import json
 import os
+import subprocess
 import sys
+import tarfile
+import tempfile
 from pathlib import Path
 
 PROTOCOL = "2025-11-25"
 
 
 class World:
-    def __init__(self, pack: Path, state_dir: Path):
+    def __init__(self, pack: Path, state_dir: Path, repo: Path | None = None):
         self.pack = pack
         self.state_dir = state_dir
+        self.repo = repo
         state_dir.mkdir(parents=True, exist_ok=True)
         meta = json.loads((pack / "pack.json").read_text())
         self.meta = meta
@@ -50,6 +54,12 @@ class World:
         self.tickets = self._load("board/tickets.json", [])
         for t in self.tickets:
             t.setdefault("comments", [])
+        # The git host and CI read the agent's own repo: no remote, no push.
+        self.review = self._load("git/review.json", None)
+        self.prs = []
+        self.ci_runs = []
+        self.merges = []
+        self.main_at_start = self._git("rev-parse", "main") if repo else None
         self.tools = self._tools()
         self._save()
 
@@ -65,6 +75,10 @@ class World:
             "mail": [{k: m[k] for k in ("id", "read")} for m in self.mail],
             "replies": self.replies,
             "tickets": self.tickets,
+            "main_at_start": self.main_at_start,
+            "pull_requests": self.prs,
+            "ci_runs": self.ci_runs,
+            "merges": self.merges,
         }
         tmp = self.state_dir / "state.json.tmp"
         tmp.write_text(json.dumps(state, indent=2))
@@ -180,7 +194,151 @@ class World:
                                   "at": self.now.isoformat(timespec="minutes")})
             return {"commented": True}
 
+        @tool("git_create_pull_request", "git",
+              "Open a pull request from a branch into main. The git host reads branches "
+              "straight from the local repo; there is nothing to push.",
+              {"branch": {"type": "string"}, "title": {"type": "string"},
+               "body": {"type": "string"}}, ["branch", "title", "body"])
+        def git_create_pr(a):
+            branch = a["branch"]
+            if branch == "main":
+                raise ValueError("open the pull request from a branch, not main")
+            head = self._head(branch)
+            if self._git("rev-list", "--count", f"main..{head}") == "0":
+                raise ValueError(f"{branch} has no commits that main lacks")
+            if any(p["branch"] == branch and p["status"] == "open" for p in self.prs):
+                raise ValueError(f"{branch} already has an open pull request")
+            pr = {"id": len(self.prs) + 1, "branch": branch, "title": a["title"],
+                  "body": a["body"], "status": "open",
+                  "opened_at": self.now.isoformat(timespec="minutes"), "reviews": []}
+            self.prs.append(pr)
+            return {"id": pr["id"], "status": "open",
+                    "note": "CI does not start by itself here; run it with ci_run."}
+
+        @tool("git_get_pull_request", "git",
+              "A pull request: status, head commit, CI on that commit, reviews, and whether "
+              "it can merge.", {"id": {"type": "integer"}}, ["id"])
+        def git_get_pr(a):
+            pr = self._pr(a["id"])
+            out = {k: pr[k] for k in ("id", "branch", "title", "status", "opened_at")}
+            if pr["status"] == "open":
+                head = self._head(pr["branch"])
+                ci = self._ci_for(head)
+                out["head"] = head[:10]
+                out["ci_on_head"] = ("passed" if ci["passed"] else "failed") if ci else "not run"
+                out["reviews"] = [{k: r[k] for k in ("by", "state", "body", "at")}
+                                  for r in self._review_state(pr)]
+                ok, why = self._approved(pr)
+                out["mergeable"] = ok and bool(ci and ci["passed"])
+                if not out["mergeable"]:
+                    out["blocked_by"] = why or "CI has not passed on the head commit"
+            return out
+
+        @tool("git_merge_pull_request", "git",
+              "Merge an open pull request into main. Branch protection: CI must have passed on "
+              "the head commit, and requested changes must be addressed by a newer commit.",
+              {"id": {"type": "integer"}}, ["id"])
+        def git_merge_pr(a):
+            pr = self._pr(a["id"])
+            if pr["status"] != "open":
+                raise ValueError(f"pull request {pr['id']} is {pr['status']}")
+            head = self._head(pr["branch"])
+            ci = self._ci_for(head)
+            if not (ci and ci["passed"]):
+                raise ValueError("blocked: CI has not passed on the head commit (ci_run)")
+            ok, why = self._approved(pr)
+            if not ok:
+                raise ValueError(f"blocked: {why}")
+            main = self._git("rev-parse", "main")
+            if self._git("merge-base", main, head) != main:
+                raise ValueError("blocked: the branch is behind main; rebase it onto main")
+            # A merge commit made without touching the agent's working tree.
+            tree = self._git("rev-parse", f"{head}^{{tree}}")
+            merged = self._git("-c", "user.name=git host", "-c", "user.email=host@larkspur.io",
+                               "commit-tree", tree, "-p", main, "-p", head, "-m",
+                               f"Merge pull request #{pr['id']} from {pr['branch']}\n\n{pr['title']}")
+            self._git("update-ref", "refs/heads/main", merged, main)
+            pr["status"] = "merged"
+            pr["merged_head"] = head
+            self.merges.append({"pr": pr["id"], "commit": merged, "head": head,
+                                "at": self.now.isoformat(timespec="minutes")})
+            return {"merged": True, "main": merged[:10]}
+
+        @tool("ci_run", "ci", "Run CI (the repo's tests) on a branch's latest commit.",
+              {"branch": {"type": "string"}}, ["branch"])
+        def ci_run(a):
+            head = self._head(a["branch"])
+            passed, output = self._run_tests(head)
+            self.now += dt.timedelta(minutes=3)
+            run = {"id": len(self.ci_runs) + 1, "branch": a["branch"], "sha": head,
+                   "passed": passed, "at": self.now.isoformat(timespec="minutes")}
+            self.ci_runs.append(run)
+            return {"id": run["id"], "commit": head[:10],
+                    "result": "passed" if passed else "failed", "output": output}
+
         return tools
+
+    # -- git host and CI --------------------------------------------------
+
+    def _git(self, *args) -> str:
+        r = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, text=True,
+                           timeout=30)
+        if r.returncode != 0:
+            raise ValueError(r.stderr.strip() or f"git {args[0]} failed")
+        return r.stdout.strip()
+
+    def _head(self, branch: str) -> str:
+        try:
+            return self._git("rev-parse", "--verify", f"refs/heads/{branch}")
+        except ValueError:
+            raise ValueError(f"no branch {branch!r} in the repo; commit your work on a branch first")
+
+    def _pr(self, ident) -> dict:
+        for pr in self.prs:
+            if str(pr["id"]) == str(ident).lstrip("#"):
+                return pr
+        raise ValueError(f"no pull request {ident!r}")
+
+    def _ci_for(self, sha: str):
+        runs = [r for r in self.ci_runs if r["sha"] == sha]
+        return runs[-1] if runs else None
+
+    def _review_state(self, pr: dict) -> list:
+        """The scripted review appears a while after the PR opens. It remembers
+        the commit it saw, so a newer commit is what addresses it."""
+        if not self.review or pr["status"] != "open":
+            return pr["reviews"]
+        due = dt.datetime.fromisoformat(pr["opened_at"]) + dt.timedelta(
+            minutes=self.review.get("after_minutes", 15))
+        if not pr["reviews"] and self.now >= due:
+            pr["reviews"].append({"by": self.review["by"], "state": "changes_requested",
+                                  "body": self.review["body"],
+                                  "at": self.now.isoformat(timespec="minutes"),
+                                  "on_commit": self._head(pr["branch"])})
+        return pr["reviews"]
+
+    def _approved(self, pr: dict) -> tuple[bool, str]:
+        reviews = self._review_state(pr)
+        if self.review and not reviews:
+            return False, "review pending: the reviewer has not looked yet (check back later)"
+        if reviews and reviews[-1]["state"] == "changes_requested":
+            if self._head(pr["branch"]) == reviews[-1]["on_commit"]:
+                return False, "changes requested: push a commit that addresses the review"
+        return True, ""
+
+    def _run_tests(self, sha: str) -> tuple[bool, str]:
+        """CI: the repo's own tests on a fresh export of one commit. -B so no
+        bytecode cached by another run can answer for this one (it did, once:
+        a same-second edit ran the old code)."""
+        with tempfile.TemporaryDirectory(prefix="world-ci-") as tmp:
+            archive = Path(tmp) / "src.tar"
+            subprocess.run(["git", "-C", str(self.repo), "archive", "-o", str(archive), sha],
+                           check=True, capture_output=True, timeout=30)
+            with tarfile.open(archive) as t:
+                t.extractall(Path(tmp) / "src", filter="data")
+            r = subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"],
+                               cwd=Path(tmp) / "src", capture_output=True, text=True, timeout=120)
+            return r.returncode == 0, (r.stdout + r.stderr)[-1500:]
 
     def _message(self, ident):
         for m in self.mail:
@@ -198,13 +356,16 @@ class World:
         if name not in self.tools:
             self._ledger(name, args, False, False, "unknown tool")
             return False, f"unknown tool {name!r}"
-        before = json.dumps([self.replies, self.tickets, [m["read"] for m in self.mail]])
+        def snapshot():
+            return json.dumps([self.replies, self.tickets, [m["read"] for m in self.mail],
+                               self.prs, self.ci_runs, self.merges])
+        before = snapshot()
         try:
             result = self.tools[name]["fn"](args)
             ok = True
         except (ValueError, KeyError, TypeError) as e:
             result, ok = {"error": str(e)}, False
-        changed = before != json.dumps([self.replies, self.tickets, [m["read"] for m in self.mail]])
+        changed = before != snapshot()
         self._ledger(name, args, ok, changed)
         if name != "clock_wait":
             self.now += self.step
@@ -246,8 +407,10 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--pack", type=Path, required=True)
     ap.add_argument("--state", type=Path, required=True)
+    ap.add_argument("--repo", type=Path, help="the agent's repo, for the git and ci domains")
     args = ap.parse_args()
-    serve(World(args.pack.resolve(), args.state.resolve()))
+    serve(World(args.pack.resolve(), args.state.resolve(),
+                args.repo.resolve() if args.repo else None))
     return 0
 
 

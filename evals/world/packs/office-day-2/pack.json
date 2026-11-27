@@ -1,0 +1,9 @@
+{
+  "name": "office-day-2",
+  "about": "Office day, stages 3-7: fix TKT-17 in the real repo, get it through CI and review on the git host, merge it. Picks up where office-day-1 ends.",
+  "domains": ["clock", "board", "git", "ci"],
+  "repo": true,
+  "start": "2026-11-23T10:30",
+  "step_minutes": 1,
+  "me": {"handle": "sam", "email": "sam@larkspur.io", "name": "Sam Ortiz"}
+}
