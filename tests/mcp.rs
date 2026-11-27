@@ -673,6 +673,37 @@ async fn tools_activate_by_plain_name_and_several_at_once() {
         "{}",
         out.content
     );
+    // The reply says how to use the tool: directly, not through `mcp`.
+    let out = f
+        .action(json!({"action":"activate","server":"fixture","tool":"echo"}))
+        .await;
+    assert!(
+        out.content
+            .contains("Call it directly as a tool named `mcp__fixture__echo`"),
+        "{}",
+        out.content
+    );
+    // Running a tool through `read` says what to do instead.
+    let out = f
+        .action(json!({"action":"read","handle":"mcp__fixture__echo"}))
+        .await;
+    assert!(out.is_error);
+    assert!(
+        out.content.contains("is a tool, not a stored result"),
+        "{}",
+        out.content
+    );
+    // A server with no tool named activates all of its tools.
+    let out = f
+        .action(json!({"action":"activate","server":"fixture"}))
+        .await;
+    assert!(!out.is_error, "{}", out.content);
+    assert!(
+        out.content.contains("mcp__fixture__image: active"),
+        "{}",
+        out.content
+    );
+
     let out = f.action(json!({"action":"activate"})).await;
     assert!(
         out.is_error && out.content.contains("`tools` for several"),

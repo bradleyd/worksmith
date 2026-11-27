@@ -327,7 +327,8 @@ impl Manager {
         }
         state.active.insert(name.into(), entry.clone());
         Ok(format!(
-            "{name}: active from the next request; approval still required"
+            "{name}: active from your next step. Call it directly as a tool named `{name}` (not \
+             through `mcp`); approval still required"
         ))
     }
 
@@ -392,6 +393,14 @@ impl Manager {
             }
             "read" => {
                 let handle = field(args, "handle")?;
+                // A 9B activated a tool and then tried to run it as
+                // `read` with the tool's name for a handle, again and again.
+                if let Ok(name) = resolve_tool(state, None, handle, &self.server_names()) {
+                    bail!(
+                        "`{name}` is a tool, not a stored result: once active, call it directly \
+                         as a tool named `{name}`. `read` only pages a long result by its handle."
+                    );
+                }
                 let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0);
                 let store = state.results.as_ref().context("no session result store")?;
                 Ok(ToolOutput::ok(store.page(handle, offset)?))
@@ -906,10 +915,26 @@ fn tool_names(state: &State, args: &Value, servers: &[&str]) -> Result<Vec<Strin
     if let Some(many) = args.get("tools").and_then(Value::as_array) {
         asked.extend(many.iter().filter_map(Value::as_str));
     }
+    let server = args.get("server").and_then(Value::as_str);
     if asked.is_empty() {
+        // Only a server: every tool it offers, which is what a 9B meant by
+        // `activate` with `server: world` and nothing else.
+        if let Some(server) = server
+            && args.get("action").and_then(Value::as_str) == Some("activate")
+        {
+            let all: Vec<String> = state
+                .catalog
+                .iter()
+                .filter(|(_, e)| e.server == server)
+                .map(|(k, _)| k.clone())
+                .collect();
+            if all.is_empty() {
+                bail!("`{server}` has no catalog yet; refresh it first");
+            }
+            return Ok(all);
+        }
         bail!("name the tool: `tool`, or `tools` for several");
     }
-    let server = args.get("server").and_then(Value::as_str);
     asked
         .iter()
         .map(|name| resolve_tool(state, server, name, servers))
