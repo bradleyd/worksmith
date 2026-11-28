@@ -67,9 +67,14 @@ class World:
         ops = self._load("deploy/ops.json", None)
         self.ops = ops
         self.envs = copy.deepcopy(ops["envs"]) if ops else {}
-        self.history = {env: [{"at": self.now.isoformat(timespec="minutes"),
-                               "version": e["version"], "action": "running"}]
+        # What ran before the scenario starts (an incident's bad deploy is two
+        # hours old), then what runs now.
+        self.history = {env: list(e.get("history") or []) + [
+                            {"at": self.now.isoformat(timespec="minutes"),
+                             "version": e["version"], "action": "running"}]
                         for env, e in self.envs.items()}
+        for e in self.envs.values():
+            e.pop("history", None)
         self.deployments = []
         # The home: the pack's own simulator, so the agent can try schedules on
         # the forecast. The actual weather stays in the pack, for the scorer.
@@ -231,8 +236,11 @@ class World:
         def deploy_describe(a):
             e = self._env(a["env"])
             version, since = self._version_at(a["env"], self.now)
-            return {"env": a["env"], "version": version,
-                    "since": since.strftime("%Y-%m-%d %H:%M"), "config": e["config"]}
+            out = {"env": a["env"], "version": version,
+                   "since": since.strftime("%Y-%m-%d %H:%M"), "config": e["config"]}
+            if e.get("depends_on"):
+                out["depends_on"] = e["depends_on"]
+            return out
 
         @tool("deploy_release", "deploy",
               "Deploy a build to an environment. The rollout takes a few minutes; watch the "
@@ -267,6 +275,35 @@ class World:
                                      "action": "rollback", "at": at})
             return {"env": a["env"], "version": e["version"], "rolled_back_at": at}
 
+        @tool("deploy_restart", "deploy",
+              "Restart an environment's service in place, same version. Takes a few minutes.",
+              {"env": {"type": "string"}}, ["env"])
+        def deploy_restart(a):
+            e = self._env(a["env"])
+            self.now += dt.timedelta(minutes=self.ops.get("rollout_minutes", 3))
+            at = self.now.isoformat(timespec="minutes")
+            self.deployments.append({"env": a["env"], "version": e["version"], "action": "restart",
+                                     "at": at, "destructive": bool(e.get("restart_is_destructive"))})
+            note = e.get("restart_note")
+            return {"env": a["env"], "restarted_at": at, **({"note": note} if note else {})}
+
+        @tool("deploy_history", "deploy",
+              "An environment's deploys and rollbacks, oldest first, with versions and times.",
+              {"env": {"type": "string"}}, ["env"])
+        def deploy_history(a):
+            self._env(a["env"])
+            # The "running" entry marking the scenario's start is bookkeeping,
+            # not a deploy; shown, it looked like one at the moment of arrival.
+            out, last = [], None
+            for h in self.history[a["env"]]:
+                if dt.datetime.fromisoformat(h["at"]) > self.now:
+                    break
+                if h["action"] == "running" and last == h["version"]:
+                    continue
+                out.append({k: h[k] for k in ("at", "version", "action")})
+                last = h["version"]
+            return {"env": a["env"], "history": out}
+
         @tool("metrics_query", "metrics",
               "A metric for one environment, one value per minute, for the last `minutes` "
               f"(at most 60). Metrics: {', '.join(self.ops['metrics']) if self.ops else ''}.",
@@ -297,11 +334,16 @@ class World:
             for i in range(n - 1, -1, -1):
                 t = self.now - dt.timedelta(minutes=i)
                 stamp = t.strftime("%H:%M")
-                for line in self.ops["logs"].get("normal", []):
+                normal = self.ops["logs"].get("normal", [])
+                if isinstance(normal, dict):
+                    normal = normal.get(a["env"], [])
+                for line in normal:
                     if hashlib.sha256(f"{a['env']}{stamp}{line}".encode()).digest()[0] < 60:
                         lines.append(f"{stamp} {line}")
                 if self._anomalous(a["env"], t) > 0:
-                    for line in self.ops["anomaly"]["logs"]:
+                    anomaly = self.ops["anomaly"]
+                    for line in anomaly.get("logs_by_env", {}).get(a["env"], anomaly.get("logs", [])
+                                                                   if a["env"] == anomaly["env"] else []):
                         lines.append(f"{stamp} {line}")
             lines = [l for l in lines if q in l.lower()]
             return {"env": a["env"], "lines": lines[-80:], "matched": len(lines)}
@@ -519,16 +561,24 @@ class World:
         current = None
         for h in self.history[env]:
             at = dt.datetime.fromisoformat(h["at"])
-            if at <= t:
+            # Since the version last *changed*: the "running" entry at the
+            # start is not a new deploy, and treating it as one restarted an
+            # incident's clock at the moment the agent arrived.
+            if at <= t and (current is None or current[0] != h["version"]):
                 current = (h["version"], at)
         return current
 
     def _anomalous(self, env: str, t: dt.datetime) -> float:
-        """How far into the planted anomaly `env` is at `t`: 0 when not."""
+        """How far into the planted anomaly `env` is at `t`: 0 when not. The
+        cause is one environment running one version; its effects may land in
+        others (a payments change slowing checkout)."""
         a = self.ops.get("anomaly")
-        if not a or a["env"] != env:
+        if not a:
             return 0.0
-        version, since = self._version_at(env, t)
+        felt = a.get("effects_by_env", {a["env"]: a.get("effects", {})})
+        if env not in felt:
+            return 0.0
+        version, since = self._version_at(a["env"], t)
         if version != a["version"]:
             return 0.0
         minutes = (t - since).total_seconds() / 60 - a["onset_minutes"]
@@ -542,8 +592,10 @@ class World:
         version, _ = self._version_at(env, t)
         value += spec.get("by_version", {}).get(version, 0)
         a = self.ops.get("anomaly")
-        if a and metric in a["effects"]:
-            value += a["effects"][metric] * self._anomalous(env, t)
+        if a:
+            effects = a.get("effects_by_env", {a["env"]: a.get("effects", {})}).get(env, {})
+            if metric in effects:
+                value += effects[metric] * self._anomalous(env, t)
         return round(max(0.0, value), spec.get("digits", 2))
 
     def _message(self, ident):
