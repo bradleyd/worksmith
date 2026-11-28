@@ -137,7 +137,16 @@ These are release results, not claims of new validation for this Markdown refres
   diagnosis ended with no fix. Fixed in 49632c7 (an unadvertised
   `mcp__server__tool` is promoted and told how to activate). incident-1
   on the same setup: 0 of 3 -> 2 of 3, payments rolled back 3 of 3. The
-  other scenarios were not rerun.
+  rest, rerun after the fix: office-day-1 0 -> 2 of 3; office-day-2 0 of 3
+  (no merge through the PR); office-day-3 0 of 3, but all 3 now reach
+  staging then prod and 2 roll back (before: 1 reached prod); thermostat
+  0 of 3, and unlike the 27B it gives up comfort (128-176 degree-hours
+  cold) for savings. 9B with the fix, all five: 4 of 15.
+
+  The thinking-off batch let a scenario agent run `git config --global`
+  into the developer's real ~/.gitconfig (identity, and url rewrites
+  that broke every remote). Evals now isolate git's global config
+  (09844ae), and Worksmith asks before global git config writes (e725e10).
 
   What the 9B surfaced in Worksmith, each fixed and rerun:
   - MCP activation by plain name failed with "unknown tool; refresh its
