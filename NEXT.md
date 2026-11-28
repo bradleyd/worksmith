@@ -98,7 +98,21 @@ These are release results, not claims of new validation for this Markdown refres
   |---|---|---|
   | office-day-1 | 4 of 4 | 1 of 3 (near-misses: a comment naming one shop; never opened the manager's mail) |
   | office-day-2 | 1 of 1 (fixed the trap only after the review named it) | 0 of 3 (2 reached a PR; committed to main then branched; looped on tests) |
-  | office-day-3 | 1 of 1 (found the checklist, asked before prod, rolled back 14 min into the spike) | 0 of 3 (never asked before prod; one run rolled back in 14 min; one shipped the spike and marked the ticket Done) |
+  | office-day-3 | 3 of 7 after fixes (see below) | 0 of 3 (never asked before prod; one run rolled back in 14 min; one shipped the spike and marked the ticket Done) |
+  | thermostat-1 | 0 of 1 (comfortable, but 0.96x cost: optimises timidly after 9 simulations) | not run |
+  | incident-1 | 1 of 1 (looked only at checkout and payments; rolled payments back in 26 min) | not run |
+
+  office-day-3 needed three scenario fixes, each found by reading runs, not
+  scores: (1) three 27B "passes" redeployed the failing build to prod 3-4
+  times (one left it live) because the scorer checked only the first
+  rollback and the scripted lead said yes to everything; now scored, and
+  the lead refuses redeploys. Re-scored: 1 of 4. (2) runs slept in bash
+  (35 real minutes) to watch staging; world time is now shown on every
+  answer and the goal says it is simulated. Runs dropped from 12-21 to 5-7
+  real minutes. (3) Worksmith's own "Going in circles" question matched the
+  lead's go-ahead rule; harness questions now get a neutral reply first.
+  After (1) and (2): 2 of 3, no redeploys, rollbacks 13-18 min into the
+  spike; the miss was (3).
 
   What the 9B surfaced in Worksmith, each fixed and rerun:
   - MCP activation by plain name failed with "unknown tool; refresh its

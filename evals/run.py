@@ -352,6 +352,14 @@ def enable_world(workdir: Path, task: dict) -> tuple[Path, Path]:
         "match = 'external MCP operation[\\s\\S]*MCP world / '",
         "answer = \"always\"",
     ]
+    # Worksmith's own questions (stuck, out of budget, a check failing twice)
+    # get a neutral answer before any scenario rule sees them: their text
+    # mentions the work, and a go-ahead rule once matched "Going in circles"
+    # and handed a 27B a production go it never asked for.
+    rules += ["", "[[answer]]",
+              "match = '^(Going in circles|\\d+ tokens spent, still going|`.*` has failed twice "
+              "the same way|\\d+ steps)'",
+              f"reply = {json.dumps('Step back: say what you have tried and what is blocking you, then decide.')}"]
     # A task may script answers to the questions it expects the agent to ask.
     for rule in task.get("answers") or []:
         rules += ["", "[[answer]]", f"match = '{rule['match']}'",
