@@ -388,6 +388,7 @@ One table, because prices, sampling, and window all want the same key.
 | --- | --- | --- |
 | `input` / `output` | none | USD per million tokens. Without both, the footer shows no cost rather than a made-up `$0.00`. |
 | `temperature` / `top-p` / `top-k` | server's | Sampling this model asks for. Qwen wants 0.6 with thinking on; those are Qwen's numbers, not universal ones. |
+| `providers` | any | OpenRouter only: the hosts this model may run on, in order, with no fallback. Pin one that honours your `thinking` budget: for `qwen/qwen3.5-9b`, only SiliconFlow held a 512-token budget; the cheapest host, which OpenRouter picks by default, reasoned to 1,300. `require_parameters` doesn't help, since every host claims to support `reasoning`. |
 | `context` | `agent.context-limit` | This model's window. **Worth setting.** A global limit cannot be right for a 32k local model and a 256k hosted one at once, and being wrong means compaction waits for a trigger the server rejects the request long before reaching. |
 
 ### `[agent]`

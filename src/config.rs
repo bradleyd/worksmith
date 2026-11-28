@@ -156,6 +156,11 @@ pub struct ProviderConfig {
     /// `provider: {"sort": …}`. Ignored by servers that don't route.
     #[serde(default)]
     pub sort: Option<String>,
+    /// Pinned OpenRouter providers for the model being resolved, from its
+    /// `[models."…"] providers`. Never read from a provider block: a pin is
+    /// about one model's hosts, not a whole gateway.
+    #[serde(skip)]
+    pub only: Option<Vec<String>>,
 }
 
 fn default_provider_kind() -> String {
@@ -254,6 +259,13 @@ pub struct ModelSettings {
     /// `thinking_budget`. Sent the wrong one, a server ignores the budget and
     /// the model reasons to the cap.
     pub reasoning_budget_param: Option<String>,
+    /// OpenRouter providers this model may use, in order, with no fallback:
+    /// sent as `provider: {order: [...], allow_fallbacks: false}`. Measured on
+    /// qwen/qwen3.5-9b with a 512-token reasoning budget: SiliconFlow held it
+    /// exactly; PrimeIntellect (the cheapest, so the default), DeepInfra and
+    /// Darkbloom reasoned past it. `require_parameters` did not help: all four
+    /// declare `reasoning`.
+    pub providers: Option<Vec<String>>,
 }
 
 impl ModelSettings {
@@ -291,6 +303,9 @@ impl ModelSettings {
         }
         if other.reasoning_budget_param.is_some() {
             self.reasoning_budget_param = other.reasoning_budget_param;
+        }
+        if other.providers.is_some() {
+            self.providers = other.providers;
         }
         if other.context.is_some() {
             self.context = other.context;
@@ -371,6 +386,7 @@ impl Config {
                 reasoning_budget_param: None,
                 stream_idle_timeout: None,
                 sort: None,
+                only: None,
             }),
             "openai" => Some(ProviderConfig {
                 kind: default_provider_kind(),
@@ -380,6 +396,7 @@ impl Config {
                 reasoning_budget_param: None,
                 stream_idle_timeout: None,
                 sort: None,
+                only: None,
             }),
             _ => None,
         }
@@ -839,6 +856,13 @@ impl Config {
         if let Some(param) = &settings.reasoning_budget_param {
             provider.reasoning_budget_param = Some(param.clone());
         }
+        if let Some(only) = &settings.providers {
+            ensure!(
+                !only.is_empty() && only.iter().all(|p| !p.trim().is_empty()),
+                "[models.\"{provider_name}/{model}\"] providers must name at least one provider"
+            );
+            provider.only = Some(only.clone());
+        }
         // Only loopback endpoints are inferred free; remote servers may be billed.
         let local = reqwest::Url::parse(&provider.base_url)
             .ok()
@@ -1275,6 +1299,7 @@ mod tests {
             vision = true
             thinking-param = "chat-template"
             reasoning-budget-param = "thinking_budget"
+            providers = ["SiliconFlow"]
             "#,
         )
         .expect("the fixture itself must parse");
@@ -1404,6 +1429,37 @@ mod tests {
             config.providers["gw"].reasoning_budget_param.as_deref(),
             Some("thinking_token_budget")
         );
+    }
+
+    #[test]
+    fn a_model_can_pin_its_providers() {
+        let config: Config = toml::from_str(
+            r#"
+            [models."openrouter/qwen/qwen3.5-9b"]
+            providers = ["SiliconFlow", "DeepInfra"]
+
+            [models."openrouter/empty"]
+            providers = []
+            "#,
+        )
+        .unwrap();
+        let pinned = config
+            .resolve_model(Some("openrouter/qwen/qwen3.5-9b"))
+            .unwrap();
+        assert_eq!(
+            pinned.provider.only,
+            Some(vec!["SiliconFlow".to_string(), "DeepInfra".to_string()])
+        );
+        let other = config.resolve_model(Some("openrouter/other")).unwrap();
+        assert_eq!(
+            other.provider.only, None,
+            "a pin is one model's, not the gateway's"
+        );
+        let err = config
+            .resolve_model(Some("openrouter/empty"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("providers must name"), "{err}");
     }
 
     #[test]

@@ -609,6 +609,7 @@ pub fn client_and_http(
             c = c
                 .with_budget_param(resolved.provider.reasoning_budget_param.clone())
                 .with_sort(resolved.provider.sort.clone())
+                .with_only(resolved.provider.only.clone())
                 .with_stream_idle(idle);
             Ok((std::sync::Arc::new(c), http))
         }

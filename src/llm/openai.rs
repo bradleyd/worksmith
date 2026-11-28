@@ -24,6 +24,8 @@ pub struct OpenAiCompatClient {
     budget_param: Option<String>,
     /// OpenRouter provider routing preference.
     sort: Option<String>,
+    /// OpenRouter providers pinned for this model, no fallback.
+    only: Option<Vec<String>>,
     /// A dropped reasoning budget is worth saying once, not once per step.
     warned_no_budget: std::sync::atomic::AtomicBool,
     /// Same, for a budget that was sent and ignored.
@@ -51,6 +53,7 @@ impl OpenAiCompatClient {
             dialect_source: DialectSource::Guessed,
             budget_param: None,
             sort: None,
+            only: None,
             warned_no_budget: std::sync::atomic::AtomicBool::new(false),
             warned_unenforced: std::sync::atomic::AtomicBool::new(false),
             stream_idle: std::time::Duration::from_secs(crate::llm::DEFAULT_STREAM_IDLE_SECS),
@@ -83,6 +86,11 @@ impl OpenAiCompatClient {
     }
 
     /// OpenRouter provider routing (`throughput` | `latency` | `price`).
+    pub fn with_only(mut self, only: Option<Vec<String>>) -> Self {
+        self.only = only;
+        self
+    }
+
     pub fn with_sort(mut self, sort: Option<String>) -> Self {
         self.sort = sort;
         self
@@ -126,12 +134,15 @@ impl LlmClient for OpenAiCompatClient {
                 .await;
         }
 
-        let body = build_request_body(
+        let mut body = build_request_body(
             &req,
             self.thinking_dialect,
             self.budget_param.as_deref(),
             req.sort.as_deref().or(self.sort.as_deref()),
         );
+        if let Some(only) = &self.only {
+            pin_providers(&mut body, only);
+        }
 
         let sent_budget = sent_reasoning_budget(&body, self.budget_param.as_deref());
         let mut builder = self.http.post(self.endpoint()).json(&body);
@@ -417,6 +428,19 @@ fn in_band_is_transient(err: &serde_json::Value) -> bool {
     ]
     .iter()
     .any(|needle| msg.contains(needle))
+}
+
+/// Pin OpenRouter to these providers, in order, with no fallback: a model's
+/// reasoning budget only holds on the hosts that enforce it, and the default
+/// route picks the cheapest, which did not.
+fn pin_providers(body: &mut serde_json::Value, only: &[String]) {
+    let routing = body
+        .as_object_mut()
+        .expect("a request body is an object")
+        .entry("provider")
+        .or_insert_with(|| serde_json::json!({}));
+    routing["order"] = serde_json::json!(only);
+    routing["allow_fallbacks"] = serde_json::json!(false);
 }
 
 fn build_request_body(
@@ -1370,6 +1394,29 @@ mod thinking_tests {
             Some("throughput"),
         );
         assert_eq!(b["provider"], serde_json::json!({"sort": "throughput"}));
+    }
+
+    #[test]
+    fn pinned_providers_go_out_beside_any_sort_with_no_fallback() {
+        let only = vec!["SiliconFlow".to_string()];
+        let mut b = build_request_body(&req(None), ThinkingDialect::Reasoning, None, None);
+        pin_providers(&mut b, &only);
+        assert_eq!(
+            b["provider"],
+            serde_json::json!({"order": ["SiliconFlow"], "allow_fallbacks": false})
+        );
+
+        let mut b = build_request_body(
+            &req(None),
+            ThinkingDialect::Reasoning,
+            None,
+            Some("throughput"),
+        );
+        pin_providers(&mut b, &only);
+        assert_eq!(
+            b["provider"],
+            serde_json::json!({"sort": "throughput", "order": ["SiliconFlow"], "allow_fallbacks": false})
+        );
     }
 
     #[test]
