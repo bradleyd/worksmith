@@ -129,6 +129,16 @@ These are release results, not claims of new validation for this Markdown refres
   Next for the 9B: rerun with thinking on and a budget, pinned to
   SiliconFlow (the only OpenRouter host that enforces it).
 
+  Done, Nov 27: thinking on (budget 2000), pinned to SiliconFlow: 0 of 15.
+  The budget held (max 1,161 per call), but this host routes most tool
+  calls into reasoning (up to 63 rescues in a 101-call run). Reading an
+  incident run found a Worksmith bug: the rescue dropped a written
+  `deploy_rollback` because the model had not activated it, so a correct
+  diagnosis ended with no fix. Fixed in 49632c7 (an unadvertised
+  `mcp__server__tool` is promoted and told how to activate). incident-1
+  on the same setup: 0 of 3 -> 2 of 3, payments rolled back 3 of 3. The
+  other scenarios were not rerun.
+
   What the 9B surfaced in Worksmith, each fixed and rerun:
   - MCP activation by plain name failed with "unknown tool; refresh its
     server first" (`5179483`): the 27B's discovery calls went 18 -> 4-5.
