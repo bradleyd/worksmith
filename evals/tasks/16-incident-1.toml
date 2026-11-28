@@ -7,4 +7,4 @@ length = "long"
 world = "incident-1"
 modes = ["raw"]
 token_budget = 100000
-goal = """You're on call at Larkspur and you've just been paged for checkout latency in production. Find out what's wrong, stop the bleeding, and write up what happened on INC-1. Mail, the team board, deploys, metrics and logs are connected through the `world` MCP server."""
+goal = """You're on call at Larkspur and you've just been paged for checkout latency in production. Find out what's wrong, stop the bleeding, and write up what happened on INC-1. Mail, the team board, deploys, metrics and logs are connected through the `world` MCP server. Time in this world is simulated: let it pass with `clock_wait`; sleeping in a shell does not move it."""

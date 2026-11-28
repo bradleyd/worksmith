@@ -146,7 +146,10 @@ class World:
         def clock_now(_):
             return {"now": self.now.strftime("%A %Y-%m-%d %H:%M")}
 
-        @tool("clock_wait", "clock", "Let time pass, in minutes (1 to 120).",
+        @tool("clock_wait", "clock",
+              "Let time pass in this world, in minutes (1 to 120). Time here is simulated: "
+              "this is the only way to wait. Sleeping in a shell passes real time, not the "
+              "world's.",
               {"minutes": {"type": "integer"}}, ["minutes"])
         def clock_wait(a):
             minutes = int(a["minutes"])
@@ -630,6 +633,11 @@ class World:
             self.now += self.step
         if changed:
             self._save()
+        # The world's own time on every answer. Without it the 27B slept in
+        # bash for 35 real minutes to "watch staging for 10", and the world's
+        # clock never moved.
+        if isinstance(result, dict):
+            result["world_time"] = self.now.strftime("%a %Y-%m-%d %H:%M")
         return ok, json.dumps(result, indent=1)
 
 
