@@ -192,7 +192,7 @@ impl Check {
                 // later file overrode is attributed to that later file (the
                 // merge's own rule), so the earlier file's value is not checked
                 // and not flagged.
-                Some(e) if e == *value => {}
+                Some(e) if same_value(&e, value) => {}
                 Some(e) => self.flags.push(format!(
                     "`{key}` is set in {file} to {value:?}, but the effective value is \
                      {e:?} — the merge dropped it"
@@ -548,6 +548,20 @@ pub fn render_json(check: &Check) -> String {
     serde_json::to_string_pretty(&v).unwrap_or_default()
 }
 
+/// Equal as configuration, not as TOML types: `input = 0` is an integer in
+/// the file and a float once read into a float field, and was flagged as "the
+/// merge dropped it" though nothing was lost.
+fn same_value(a: &toml::Value, b: &toml::Value) -> bool {
+    use toml::Value::{Array, Float, Integer};
+    match (a, b) {
+        (Integer(i), Float(f)) | (Float(f), Integer(i)) => (*i as f64) == *f,
+        (Array(x), Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same_value(x, y))
+        }
+        _ => a == b,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -659,6 +673,29 @@ mod tests {
         assert_eq!(t.value.as_deref(), Some("0.7"));
         // `model` a file set: `fill_defaults` did not clobber the source.
         assert_eq!(sources["model"].from, "/g");
+    }
+
+    /// An integer in the file read into a float field is the same value, not a
+    /// dropped one (`[models."vllm/qwen38"] input = 0` was flagged).
+    #[test]
+    fn flag_merge_treats_an_integer_and_its_float_as_equal() {
+        let config: Config = toml::from_str("temperature = 1.0\n").unwrap();
+        let mut check = Check {
+            config,
+            sources: BTreeMap::new(),
+            writers: BTreeMap::from([(
+                "temperature".to_string(),
+                ("/g".to_string(), toml::Value::Integer(1)),
+            )]),
+            files: Vec::new(),
+            flags: Vec::new(),
+        };
+        check.flag_merge();
+        assert!(check.flags.is_empty(), "{:?}", check.flags);
+        assert!(!same_value(
+            &toml::Value::Integer(1),
+            &toml::Value::Float(1.5)
+        ));
     }
 
     /// A key a file set that is absent from the effective config is flagged as
