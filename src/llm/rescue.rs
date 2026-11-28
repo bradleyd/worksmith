@@ -74,6 +74,19 @@ pub(crate) fn rescue_text_tool_calls(
         } else {
             format!("{} tool calls (`{}`)", named.len(), named.join("`, `"))
         };
+        let inactive: Vec<&str> = calls
+            .iter()
+            .map(|c| c.name.as_str())
+            .filter(|n| !tools.iter().any(|t| t.name == *n))
+            .collect();
+        let outcome = if inactive.is_empty() {
+            "Nothing failed — the call ran normally.".to_string()
+        } else {
+            format!(
+                "`{}` was not active, so the model is told to activate it.",
+                inactive.join("`, `")
+            )
+        };
         completion.tool_calls = calls;
 
         // Strip the block from wherever it came from, and keep the prose around
@@ -91,9 +104,9 @@ pub(crate) fn rescue_text_tool_calls(
 
         return Some(format!(
             "recovered {what}: the model wrote it as text in `{}` instead of using the \
-             API's tool-call field. Nothing failed — the call ran normally. Reported \
-             because a model doing this is drifting out of structured tool calling, which \
-             is worth knowing when choosing one.",
+             API's tool-call field. {outcome} Reported because a model doing this is \
+             drifting out of structured tool calling, which is worth knowing when choosing \
+             one.",
             field.name(),
         ));
     }
@@ -220,9 +233,7 @@ fn parse_xml(s: &str, tools: &[ToolDef]) -> Option<(usize, ToolCall)> {
     let after = s.strip_prefix("<function=")?;
     let gt = after.find('>')?;
     let name = after[..gt].trim().trim_matches('"');
-    // A promoted call to a tool that does not exist is a hallucination given
-    // hands. The advertised list is the whole check.
-    let def = tools.iter().find(|t| t.name == name)?;
+    let def = callable(name, tools)?;
 
     let close = after.find("</function>")?;
     if close < gt {
@@ -265,6 +276,28 @@ fn parse_xml(s: &str, tools: &[ToolDef]) -> Option<(usize, ToolCall)> {
     ))
 }
 
+/// Whether a written call names something the model may call, and its schema
+/// when advertised. A promoted call to a tool that does not exist is a
+/// hallucination given hands, so the advertised list is the check, with one
+/// exception: an MCP tool the model has not activated. The 9B wrote
+/// `deploy_rollback` into its reasoning after activating only the read-only
+/// world tools; dropping it read as an empty reply, and the turn ended with the
+/// fix diagnosed and never attempted. Promoted, it cannot run (the MCP manager
+/// refuses a tool not active in the request) and the error says to activate it.
+fn callable<'a>(name: &str, tools: &'a [ToolDef]) -> Option<Option<&'a ToolDef>> {
+    if let Some(def) = tools.iter().find(|t| t.name == name) {
+        return Some(Some(def));
+    }
+    let mut parts = name.strip_prefix("mcp__")?.splitn(2, "__");
+    let (server, tool) = (parts.next()?, parts.next()?);
+    let word = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    };
+    (word(server) && word(tool)).then_some(None)
+}
+
 /// Parse a ```` ```json {…} ```` block at the head of `s`.
 fn parse_fenced(s: &str, tools: &[ToolDef]) -> Option<(usize, ToolCall)> {
     let after = s.strip_prefix("```")?;
@@ -294,9 +327,7 @@ fn parse_call_object(s: &str, tools: &[ToolDef]) -> Option<ToolCall> {
         return None;
     }
     let name = obj.get("name")?.as_str()?;
-    if !tools.iter().any(|t| t.name == name) {
-        return None;
-    }
+    callable(name, tools)?;
 
     let raw = obj.get("arguments").or_else(|| obj.get("parameters"));
     let args = match raw {
@@ -322,10 +353,9 @@ fn parse_call_object(s: &str, tools: &[ToolDef]) -> Option<ToolCall> {
 /// string `"10"` and fail the tool's schema on arrival. The tool's own
 /// advertised schema says what each key should be, so use it — and fall back to
 /// a string whenever it does not say, which is the shape most arguments have.
-fn coerce(raw: &str, key: &str, def: &ToolDef) -> serde_json::Value {
+fn coerce(raw: &str, key: &str, def: Option<&ToolDef>) -> serde_json::Value {
     let ty = def
-        .parameters
-        .get("properties")
+        .and_then(|d| d.parameters.get("properties"))
         .and_then(|p| p.get(key))
         .and_then(|s| s.get("type"))
         .and_then(|t| t.as_str());
@@ -494,6 +524,30 @@ mod tests {
             c.content.unwrap().contains("<function=deploy>"),
             "kept verbatim as text"
         );
+    }
+
+    #[test]
+    fn an_mcp_tool_the_model_never_activated_is_promoted_to_hear_why() {
+        // The live case: the call is in reasoning, the tool is a real world
+        // tool, and it was simply never activated.
+        let mut c = from_reasoning(
+            "Now I need to rollback the payments service.\n\n<tool_call>\n\
+             <function=mcp__world__deploy_rollback>\n<parameter=env>\npayments\n\
+             </parameter>\n</function>\n</tool_call>",
+        );
+        let note = rescue_text_tool_calls(&mut c, &tools()).expect("promoted");
+        assert_eq!(c.tool_calls[0].name, "mcp__world__deploy_rollback");
+        assert_eq!(c.tool_calls[0].arguments, r#"{"env":"payments"}"#);
+        assert!(note.contains("was not active"), "{note}");
+        assert!(!note.contains("ran normally"), "{note}");
+
+        // Only the MCP shape earns the exception.
+        for name in ["mcp__world", "mcp____x", "mcp__a b__c", "deploy_rollback"] {
+            let mut c = from_reasoning(&format!(
+                "<function={name}>\n<parameter=env>x</parameter>\n</function>"
+            ));
+            assert!(rescue_text_tool_calls(&mut c, &tools()).is_none(), "{name}");
+        }
     }
 
     #[test]

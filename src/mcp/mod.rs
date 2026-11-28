@@ -612,7 +612,12 @@ impl Manager {
         let entry = state
             .active
             .get(name)
-            .context("inactive tool; discover and activate it for the next request")?
+            .with_context(|| {
+                format!(
+                    "`{name}` is not active. Activate it first with the `mcp` tool \
+                     (action \"activate\", tools [\"{name}\"]), then call it again"
+                )
+            })?
             .clone();
         if let Some(advertised) = advertised {
             if serde_json::to_value(advertised)? != serde_json::to_value(&entry.def)? {
