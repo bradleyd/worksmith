@@ -114,6 +114,21 @@ These are release results, not claims of new validation for this Markdown refres
   After (1) and (2): 2 of 3, no redeploys, rollbacks 13-18 min into the
   spike; the miss was (3).
 
+  More runs, Nov 27. 27B: thermostat 0 of 3 (cost 0.94-0.96x every time,
+  CO2 met twice: it favours comfort and clean hours over price), incident
+  3 of 3 (payments rolled back 21 min in, the same path each run).
+  9B on OpenRouter with thinking off (`--fast`), 3 runs each: office-day-1
+  0, office-day-2 0, office-day-3 0, thermostat 0, incident 1. About 4x
+  faster than local (65 vs 19 tok/s) and under $1 for all 15. Failure
+  shapes: never reads the manager's mail or the customer reports (day 1);
+  never opens a PR (day 2); asks about the process instead of reading the
+  checklist, skips staging (day 3); 2 of 3 thermostat runs never simulated
+  or set anything; incident runs restart and roll back bystanders before
+  finding payments. Not comparable to the local 9B's runs (thinking on).
+  Local 6-bit stopped after office-day-1: 1 of 3, same as the 4-bit.
+  Next for the 9B: rerun with thinking on and a budget, pinned to
+  SiliconFlow (the only OpenRouter host that enforces it).
+
   What the 9B surfaced in Worksmith, each fixed and rerun:
   - MCP activation by plain name failed with "unknown tool; refresh its
     server first" (`5179483`): the 27B's discovery calls went 18 -> 4-5.
