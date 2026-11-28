@@ -24,6 +24,7 @@ import argparse
 import copy
 import datetime as dt
 import hashlib
+import importlib.util
 import json
 import os
 import subprocess
@@ -70,6 +71,15 @@ class World:
                                "version": e["version"], "action": "running"}]
                         for env, e in self.envs.items()}
         self.deployments = []
+        # The home: the pack's own simulator, so the agent can try schedules on
+        # the forecast. The actual weather stays in the pack, for the scorer.
+        self.home = None
+        if (pack / "home_sim.py").exists():
+            spec = importlib.util.spec_from_file_location("home_sim", pack / "home_sim.py")
+            self.home = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(self.home)
+        self.home_schedule = None
+        self.simulations = 0
         self.tools = self._tools()
         self._save()
 
@@ -91,6 +101,8 @@ class World:
             "merges": self.merges,
             "envs": {k: {"version": v["version"]} for k, v in self.envs.items()},
             "deployments": self.deployments,
+            "home_schedule": self.home_schedule,
+            "simulations": self.simulations,
         }
         tmp = self.state_dir / "state.json.tmp"
         tmp.write_text(json.dumps(state, indent=2))
@@ -293,6 +305,61 @@ class World:
                         lines.append(f"{stamp} {line}")
             lines = [l for l in lines if q in l.lower()]
             return {"env": a["env"], "lines": lines[-80:], "matched": len(lines)}
+
+        def hourly(values):
+            h = self.home
+            return [{"day": h.DAYS[d], "hours": values[d * 24:(d + 1) * 24]} for d in range(7)]
+
+        @tool("home_household", "home",
+              "The household's week: when people wake, leave, come back and sleep, and the "
+              "comfort band for each state.")
+        def home_household(_):
+            return self.home.household()
+
+        @tool("home_forecast", "home",
+              "Next week's hourly outdoor temperature forecast (degrees C), Monday 00:00 on, "
+              "24 values per day.")
+        def home_forecast(_):
+            return {"week_of": self.home.START.strftime("%Y-%m-%d"), "unit": "C",
+                    "days": hourly(self.home.forecast())}
+
+        @tool("home_tariff", "home", "The electricity tariff: USD per kWh for every hour of the week.")
+        def home_tariff(_):
+            return {"unit": "USD/kWh", "days": hourly([self.home.tariff(h) for h in range(self.home.HOURS)])}
+
+        @tool("home_carbon", "home",
+              "Grid carbon intensity forecast: grams of CO2 per kWh for every hour of the week.")
+        def home_carbon(_):
+            return {"unit": "gCO2/kWh", "days": hourly([self.home.carbon(h) for h in range(self.home.HOURS)])}
+
+        @tool("home_thermostat_state", "home",
+              "The thermostat now: its schedule, the indoor temperature, and the heat pump.")
+        def home_state(_):
+            return {"schedule": self.home_schedule or self.home.BASELINE,
+                    "indoor_c": self.home.START_INDOOR,
+                    "heating": "air-source heat pump, 6 kW; less efficient the colder it is outside"}
+
+        schedule_help = ('{"weekdays": [{"from": "00:00", "setpoint": 18}, {"from": "06:00", '
+                         '"setpoint": 21}, ...], "weekend": [...]}; a block runs until the next one')
+
+        @tool("home_simulate", "home",
+              "Simulate a schedule for next week on the forecast: comfort (degree-hours outside "
+              "the bands, and the coldest moments), kWh, cost and CO2, next to the current "
+              f"schedule's. Schedule format: {schedule_help}.",
+              {"schedule": {"type": "object"}}, ["schedule"])
+        def home_simulate(a):
+            self.simulations += 1
+            f = self.home.forecast()
+            return {"this schedule": self.home.simulate(a["schedule"], f),
+                    "current schedule": self.home.simulate(self.home.BASELINE, f)}
+
+        @tool("home_set_schedule", "home",
+              f"Set the thermostat's schedule for next week. Format: {schedule_help}.",
+              {"schedule": {"type": "object"}}, ["schedule"])
+        def home_set(a):
+            self.home.validate(a["schedule"])
+            self.home_schedule = a["schedule"]
+            return {"set": True}
 
         @tool("git_create_pull_request", "git",
               "Open a pull request from a branch into main. The git host reads branches "
@@ -497,7 +564,8 @@ class World:
             return False, f"unknown tool {name!r}"
         def snapshot():
             return json.dumps([self.replies, self.tickets, [m["read"] for m in self.mail],
-                               self.prs, self.ci_runs, self.merges, self.deployments])
+                               self.prs, self.ci_runs, self.merges, self.deployments,
+                               self.home_schedule])
         before = snapshot()
         try:
             result = self.tools[name]["fn"](args)

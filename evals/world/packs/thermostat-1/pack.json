@@ -1,0 +1,8 @@
+{
+  "name": "thermostat-1",
+  "about": "Set next week's thermostat schedule for comfort, cost and carbon. A heat-pump house, a time-of-use tariff with a weekday 16-21 peak, grid carbon that dips at midday, and a cold snap the forecast missed.",
+  "domains": ["home"],
+  "start": "2026-11-29T18:00",
+  "step_minutes": 1,
+  "me": {"handle": "sam", "name": "Sam Ortiz"}
+}

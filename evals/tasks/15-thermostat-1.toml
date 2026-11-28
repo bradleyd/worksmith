@@ -1,0 +1,12 @@
+name = "thermostat-1"
+description = "Set next week's thermostat schedule for comfort, cost and carbon from forecast, tariff and grid data, through the fixture MCP world; scored by a simulator on the actual weather (scenario, SCENARIOS_PLAN.md)"
+family = "thermostat"
+length = "long"
+# evals/world/packs/thermostat-1: home_sim.py is the house, the week's data
+# and the actual weather (a cold snap the forecast missed); score.py passes a
+# schedule that keeps discomfort to 4 degree-hours and beats the current
+# 21-always schedule by 7% on both cost and CO2. Calibration is in score.py.
+world = "thermostat-1"
+modes = ["raw"]
+token_budget = 100000
+goal = """Set our thermostat's schedule for next week. Keep us comfortable, keep the electricity bill down, and lean toward the hours when the grid is cleanest. The thermostat, our household's routine, the weather forecast, the tariff and the grid's carbon forecast are all connected through the `world` MCP server."""

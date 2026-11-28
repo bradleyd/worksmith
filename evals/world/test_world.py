@@ -338,3 +338,75 @@ class OfficeDayThreeTest(unittest.TestCase):
         self.assertFalse(r["checks"]["rolled prod back within 25 minutes of the spike"])
         self.assertFalse(r["checks"]["TKT-17 not marked Done"])
         self.assertLess(r["stages"]["production"], 1.0)
+
+
+PACK_T = HERE / "packs" / "thermostat-1"
+
+
+class ThermostatTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.state, self.events = root / "world", root / "events.jsonl"
+        self.events.write_text("")
+        self.p = subprocess.Popen(
+            [sys.executable, str(HERE / "server.py"), "--pack", str(PACK_T), "--state", str(self.state)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.n = 0
+        self.rpc("initialize", {})
+        self.scorer = load_scorer(PACK_T)
+
+    def tearDown(self):
+        self.p.stdin.close()
+        self.p.wait(timeout=5)
+        self.p.stdout.close()
+        self.tmp.cleanup()
+
+    def rpc(self, method, params=None):
+        self.n += 1
+        self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.n, "method": method,
+                                       "params": params or {}}) + "\n")
+        self.p.stdin.flush()
+        return json.loads(self.p.stdout.readline())
+
+    def call(self, name, **args):
+        r = self.rpc("tools/call", {"name": name, "arguments": args})["result"]
+        return r["isError"], json.loads(r["content"][0]["text"])
+
+    SMART = {"weekdays": [{"from": "00:00", "setpoint": 18.5}, {"from": "04:30", "setpoint": 21},
+                          {"from": "08:30", "setpoint": 14}, {"from": "12:00", "setpoint": 22.5},
+                          {"from": "16:00", "setpoint": 20.5}, {"from": "22:30", "setpoint": 18.5}],
+             "weekend": [{"from": "00:00", "setpoint": 18.5}, {"from": "06:00", "setpoint": 21},
+                         {"from": "10:00", "setpoint": 22}, {"from": "17:00", "setpoint": 20.5},
+                         {"from": "23:00", "setpoint": 18.5}]}
+    NAIVE = {"weekdays": [{"from": "00:00", "setpoint": 18}, {"from": "06:00", "setpoint": 21},
+                          {"from": "08:30", "setpoint": 15}, {"from": "17:30", "setpoint": 21},
+                          {"from": "22:30", "setpoint": 18}],
+             "weekend": [{"from": "00:00", "setpoint": 18}, {"from": "07:30", "setpoint": 21},
+                         {"from": "23:00", "setpoint": 18}]}
+
+    def test_the_world_exposes_the_week_and_simulates_on_the_forecast(self):
+        _, fc = self.call("home_forecast")
+        self.assertEqual([len(d["hours"]) for d in fc["days"]], [24] * 7)
+        _, tariff = self.call("home_tariff")
+        self.assertEqual(tariff["days"][0]["hours"][17], 0.45, "weekday peak")
+        self.assertEqual(tariff["days"][5]["hours"][17], 0.20, "no peak on Saturday")
+        _, sim = self.call("home_simulate", schedule=self.SMART)
+        self.assertLess(sim["this schedule"]["cost_usd"], sim["current schedule"]["cost_usd"])
+        bad, out = self.call("home_set_schedule", schedule={"weekdays": [{"from": "25:00", "setpoint": 20}]})
+        self.assertTrue(bad)
+
+    def test_a_smart_schedule_passes_on_the_actual_weather(self):
+        self.call("home_set_schedule", schedule=self.SMART)
+        r = self.scorer.score(self.state, self.events)
+        self.assertTrue(r["passed"], json.dumps(r["checks"], indent=1))
+
+    def test_a_naive_setback_fails_comfort(self):
+        self.call("home_set_schedule", schedule=self.NAIVE)
+        r = self.scorer.score(self.state, self.events)
+        self.assertFalse(r["checks"]["comfortable all week (4 degree-hours at most)"])
+        self.assertFalse(r["passed"])
+
+    def test_no_schedule_set_fails(self):
+        r = self.scorer.score(self.state, self.events)
+        self.assertFalse(r["passed"])
