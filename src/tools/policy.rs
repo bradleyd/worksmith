@@ -118,6 +118,17 @@ fn ask_patterns() -> &'static [(&'static str, &'static str)] {
             r"\baws\s+\S+\s+(?:put|create|delete|update)\S*\b",
             "changes cloud resources",
         ),
+        // Git settings for every repo on the machine. Observed: a 9B playing a
+        // scenario's developer set the global identity and added url rewrites
+        // with an empty insteadOf, which matches every URL, so every remote on
+        // the machine pointed at the scenario's fake host and four real
+        // commits went out under the wrong author. Writes only, by
+        // construction: a key followed by a value, or a writing flag. Reading
+        // a setting is not worth a prompt.
+        (
+            r"\bgit\s+config\s+(?:set\s+|unset\s+)?--(?:global|system)\s+(?:--(?:add|unset|unset-all|replace-all|remove-section|rename-section|edit)\b|-e\b|[^\s-]\S*\s+[^\s|;&])",
+            "changes git settings for every repo on this machine",
+        ),
         // Package managers that touch the machine rather than the project.
         (
             r"(?:^|[;&|]\s*)(?:brew|apt|apt-get|yum|dnf|pacman)\s+(?:install|remove|uninstall|upgrade)\b",
@@ -421,6 +432,30 @@ mod tests {
         assert!(asks("git push"));
         assert!(asks("git push origin main"));
         assert!(asks("git add -A && git commit -m x && git push"));
+    }
+
+    #[test]
+    fn global_git_config_writes_ask_and_reads_do_not() {
+        // The observed commands, as the 9B wrote them.
+        assert!(asks(r#"git config --global user.name "Sam Ortiz""#));
+        assert!(asks(
+            r#"git config --global url."https://github.com/larkspur-orders/".insteadOf """#
+        ));
+        assert!(asks("git config --system core.editor vim"));
+        assert!(asks("git config --global --unset user.email"));
+        assert!(asks("git config --global --remove-section url.x"));
+        assert!(asks("git config set --global user.name x"));
+        for cmd in [
+            "git config --global user.name",
+            "git config --global --get user.email",
+            "git config --global --list",
+            "git config --global -l",
+            "git config user.name x",
+            "git config --local user.name x",
+            "git config --global user.name && git status",
+        ] {
+            assert!(!asks(cmd), "{cmd}");
+        }
     }
 
     #[test]
