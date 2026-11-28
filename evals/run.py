@@ -332,7 +332,7 @@ def enable_world(workdir: Path, task: dict) -> tuple[Path, Path]:
         # The pack builds its repo (with history) in the workdir; the git host
         # and CI then read that repo.
         subprocess.run([sys.executable, str(pack / "setup.py"), "--workdir", str(workdir)],
-                       check=True, capture_output=True)
+                       check=True, capture_output=True, env=sandbox_env(workdir))
         args += ["--repo", str(workdir)]
     config = workdir / ".worksmith" / "config.toml"
     data = tomllib.loads(config.read_text()) if config.exists() else {}
@@ -400,11 +400,25 @@ def enable_review(workdir: Path, thinking: str | None = None) -> None:
         agent["review-thinking"] = thinking
     config.write_text(toml_dump(data))
     (workdir / ".gitignore").write_text(".worksmith-home/\n")
-    env = {**os.environ, "GIT_AUTHOR_NAME": "eval", "GIT_AUTHOR_EMAIL": "eval@localhost",
-           "GIT_COMMITTER_NAME": "eval", "GIT_COMMITTER_EMAIL": "eval@localhost"}
+    env = sandbox_env(workdir)
     for cmd in (["git", "init", "-q"], ["git", "add", "-A"],
                 ["git", "commit", "-q", "-m", "task as it starts"]):
         subprocess.run(cmd, cwd=workdir, env=env, check=True, capture_output=True)
+
+
+def sandbox_env(workdir: Path) -> dict:
+    """The environment every process a run starts gets: Worksmith's home and
+    git's global config both inside the run's scratch home. A 9B playing Sam
+    Ortiz ran `git config --global` and rewrote the developer's real
+    ~/.gitconfig: identity, and url rewrites that sent every remote on the
+    machine to the scenario's fake host."""
+    home = workdir / ".worksmith-home"
+    home.mkdir(parents=True, exist_ok=True)
+    gitconfig = home / "gitconfig"
+    if not gitconfig.exists():
+        gitconfig.write_text("[user]\n\tname = eval\n\temail = eval@localhost\n")
+    return {**os.environ, "WORKSMITH_HOME": str(home),
+            "GIT_CONFIG_GLOBAL": str(gitconfig), "GIT_CONFIG_NOSYSTEM": "1"}
 
 
 def setup_workdir(task: dict, seed_memory: bool = False, model: str | None = None,
@@ -535,7 +549,7 @@ def parse_events(stdout: str) -> dict:
 
 def validate(workdir: Path, cmd: str) -> bool:
     r = subprocess.run(["bash", "-lc", cmd], cwd=workdir,
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, env=sandbox_env(workdir))
     return r.returncode == 0
 
 
@@ -588,8 +602,7 @@ def run_one(binp: str, task: dict, mode: str, model: str | None, timeout: int,
            "token_budget": token_budget}
     t0 = time.time()
     try:
-        env = os.environ.copy()
-        env["WORKSMITH_HOME"] = str(workdir / ".worksmith-home")
+        env = sandbox_env(workdir)
         r = subprocess.run(cmd, cwd=workdir, capture_output=True, text=True,
                            timeout=timeout, env=env)
         row.update(parse_events(r.stdout))

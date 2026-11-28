@@ -175,3 +175,19 @@ class ReviewedModeTest(unittest.TestCase):
             {"type": "nudge", "reason": "review: nothing to check — this turn changed no project files"}))
         self.assertEqual(skipped["review"]["skipped"],
                          "nothing to check — this turn changed no project files")
+
+
+class SandboxEnvTest(unittest.TestCase):
+    def test_git_global_config_stays_inside_the_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "wseval-x"
+            work.mkdir()
+            env = run.sandbox_env(work)
+            self.assertEqual(env["WORKSMITH_HOME"], str(work / ".worksmith-home"))
+            subprocess.run(["git", "config", "--global", "url.https://fake/.insteadOf", ""],
+                           env=env, check=True)
+            got = subprocess.run(["git", "config", "--global", "--list"], env=env,
+                                 capture_output=True, text=True, check=True).stdout
+            self.assertIn("url.https://fake/.insteadof", got)
+            self.assertIn("user.name=eval", got)
+            self.assertTrue(env["GIT_CONFIG_GLOBAL"].startswith(str(work)))
