@@ -333,6 +333,9 @@ fn fit_to_room(budget: u32, max_tokens: Option<u32>) -> u32 {
 
 /// The reasoning budget this request actually carried, in whichever field the
 /// dialect uses for it.
+/// The most reasoning "off" allows on a server that can enforce a budget.
+const OFF_BUDGET: u32 = 256;
+
 fn sent_reasoning_budget(body: &serde_json::Value, budget_param: Option<&str>) -> Option<u32> {
     body.get("reasoning")
         .and_then(|r| r.get("max_tokens"))
@@ -518,6 +521,21 @@ fn build_request_body(
                 // says it has the field, since llama.cpp and friends do not.
                 if let (Some(n), Some(key)) = (think.budget(), budget_param) {
                     body[key] = serde_json::json!(fit_to_room(n, req.max_tokens));
+                }
+                // Off is also a small budget where there is a budget field:
+                // `enable_thinking` is Qwen's template switch, and a template
+                // without it ignores it. Measured on Inkling-2-Mini (vLLM,
+                // streamed): off still reasoned 360-700 tokens, and 3,070 of a
+                // 3,072-token compaction, which came back empty. A budget of 256
+                // held exactly, three of three, with the answer after it. Not 0:
+                // 0 reported no reasoning but once generated 1,659 tokens that
+                // reached neither field, the same invisible spend that produced
+                // an empty 8,192-token reply. A model that obeys the switch
+                // never reaches the cap.
+                if !think.enabled()
+                    && let Some(key) = budget_param
+                {
+                    body[key] = serde_json::json!(fit_to_room(OFF_BUDGET, req.max_tokens));
                 }
                 // vLLM takes reasoning_effort directly and injects
                 // enable_thinking from it.
@@ -1394,6 +1412,41 @@ mod thinking_tests {
             Some("throughput"),
         );
         assert_eq!(b["provider"], serde_json::json!({"sort": "throughput"}));
+    }
+
+    #[test]
+    fn off_is_a_small_budget_where_the_server_has_a_budget_field() {
+        let b = build_request_body(
+            &req(Some(Thinking::Off)),
+            ThinkingDialect::ChatTemplate,
+            Some("thinking_token_budget"),
+            None,
+        );
+        assert_eq!(b["chat_template_kwargs"]["enable_thinking"], false);
+        assert_eq!(b["thinking_token_budget"], OFF_BUDGET);
+        assert_eq!(
+            sent_reasoning_budget(&b, Some("thinking_token_budget")),
+            Some(OFF_BUDGET),
+            "so a server that reasons anyway is reported"
+        );
+
+        // No budget field: only the switch, as before.
+        let b = build_request_body(
+            &req(Some(Thinking::Off)),
+            ThinkingDialect::ChatTemplate,
+            None,
+            None,
+        );
+        assert!(b.get("thinking_token_budget").is_none());
+
+        // On stays unbudgeted unless asked.
+        let b = build_request_body(
+            &req(Some(Thinking::On)),
+            ThinkingDialect::ChatTemplate,
+            Some("thinking_token_budget"),
+            None,
+        );
+        assert!(b.get("thinking_token_budget").is_none());
     }
 
     #[test]
