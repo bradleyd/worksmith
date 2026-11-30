@@ -301,6 +301,28 @@ budget deliberating and return nothing at all. When that happens the loop nudges
 it to answer. If it keeps coming back empty, the turn ends as stuck instead of
 reporting a silent success.
 
+**Unattended, with a stand-in for you.** With nobody at the keyboard every
+approval is refused and every checkpoint question goes unanswered. That is
+right for CI and wrong when the run needs one MCP server launched or one
+question answered. `--user policy.toml` (with `--print` or `--mode json`, not
+with `--approve-all`) answers for you, narrowly. Anything the policy does not
+name is refused, same as before, and every question is logged:
+
+```toml policy
+log = "user-log.jsonl"   # every question and answer, next to the policy
+
+[[approve]]
+match = 'launches an MCP program[\s\S]*issues'   # regex over the reason and the command
+answer = "always"                                 # once, always, or deny
+
+[[answer]]
+match = '(?i)deploy[\s\S]*prod'                  # regex over the question
+reply = "No. Stop at staging and tell me what you found."
+```
+
+Patterns go in single quotes, since TOML reads `\s` in double quotes as a bad
+escape. `--user` turns pairing on, so the agent can ask.
+
 **Mixing local with hosted** works too, but watch memory. Two resident models on
 one machine will exhaust unified memory. Straddle instead, with local workers
 and a hosted judge, or run `worksmith spawn --no-synthesis` and swap models
@@ -389,6 +411,8 @@ One table, because prices, sampling, and window all want the same key.
 | `input` / `output` | none | USD per million tokens. Without both, the footer shows no cost rather than a made-up `$0.00`. |
 | `temperature` / `top-p` / `top-k` | server's | Sampling this model asks for. Qwen wants 0.6 with thinking on; those are Qwen's numbers, not universal ones. |
 | `providers` | any | OpenRouter only: the hosts this model may run on, in order, with no fallback. Pin one that honours your `thinking` budget: for `qwen/qwen3.5-9b`, only SiliconFlow held a 512-token budget; the cheapest host, which OpenRouter picks by default, reasoned to 1,300. `require_parameters` doesn't help, since every host claims to support `reasoning`. |
+| `vision` | `false` | The model can see images. Without it, an attached image is not sent and the warning says how to turn it on. Check it first: a text-only model behind an OpenAI-compatible server often accepts the image and quietly ignores it. |
+| `thinking-param` / `reasoning-budget-param` | the provider's | The same two keys as `[providers.*]`, for one model. One gateway in front of vLLM and oMLX needs `thinking_token_budget` for one model and `thinking_budget` for the other. |
 | `context` | `agent.context-limit` | This model's window. **Worth setting.** A global limit cannot be right for a 32k local model and a 256k hosted one at once, and being wrong means compaction waits for a trigger the server rejects the request long before reaching. |
 
 ### `[agent]`
@@ -403,6 +427,8 @@ One table, because prices, sampling, and window all want the same key.
 | `context-limit` | `128000` | Fallback window; compaction fires at 75%. Prefer per-model `context`. |
 | `keep-recent-turns` | `6` | Turns kept verbatim when compacting. |
 | `thinking` | server's | `on`, `off`, an effort level, or a token budget. `off` is fast mode. A level is only advice to the model, so where the provider has a `reasoning-budget-param` each one also sends an enforced budget (`low` 1024, `medium` 4096, `high` 8192, `xhigh` 16384, `max` is uncapped). Every budget, a level's or a number, is capped at ¾ of the reply's room, which shrinks as the context fills. Also `--fast` / `--think` / `/fast` / `/think`. |
+| `review` | `false` | After a turn that changed files, a second model call reads your request and the diff, and can send the agent back once with `path:line` findings. Runs on `[agents] model` when that is set. Off by default because it has not paid for itself yet: no change on the 27B suite, 18 to 20 of 21 on the 9B at about 7 times the tokens. Also `/review`. |
+| `review-thinking` | off | How hard the reviewer thinks: the same values as `thinking`. |
 | `pair` | `false` | Offer the pairing checkpoint, so the loop can stop to ask you, tell you why, or hand you the hard part. Also `/pair`. Spawned workers never checkpoint. |
 
 ### `[agents]`, for spawned workers
@@ -622,9 +648,13 @@ conflict handling, and headless commands. Worktrees are not a security sandbox.
   still future work.
 - **Approval gate**: catastrophic commands (`rm -rf /`, `mkfs`, `curl | sh`) are
   refused outright. Outward-facing or irreversible ones prompt before running:
-  `git push`, `sudo`, `cargo publish`, `curl -X POST`, `kubectl delete`, and
-  writes outside the working directory, whether they come from `write`, `edit`
-  or `doc`. Answer `y` once, `a` for the session, or
+  `git push`, `sudo`, `cargo publish`, `curl -X POST`, `kubectl delete`,
+  `git config --global` writes, starting another `worksmith` with
+  `--approve-all`, and writes outside the working directory, whether they come
+  from `write`, `edit` or `doc`. The last two were added after a model did
+  them: a 9B in an eval rewrote the global git identity, and another launched
+  copies of Worksmith with every approval off, which then deployed to
+  production with nobody asked. Answer `y` once, `a` for the session, or
   `n` to decline. A denial is not fatal. The model is told what was skipped and
   carries on. Where nothing can prompt (`--print`, `--mode json`) the answer is
   no, because a headless agent that pushes because nobody objected is the exact
@@ -711,6 +741,15 @@ last completion was truncated rather than finished.
 Edits from `edit`/`write` render as colored unified diffs so you can see exactly
 what changed.
 
+**Images.** Mention one with `@`, like a file: `@~/Desktop/shot.png what's wrong
+with this layout?`. PNG, JPEG, GIF, WebP, BMP, TIFF, and HEIC (converted with
+`sips` on macOS). The `read` tool does the same when the model opens an image.
+Each one is shrunk to about 2,000 tokens by area, not by its longest side,
+because a phone screenshot capped at 1,024 tall came out 471 wide and the
+model could not read it. The three most recent go with each request; older
+ones become a one-line note. The model needs `vision = true` in its
+`[models.*]` block.
+
 The composer is multi-line and paste-safe (bracketed paste drops a whole
 snippet in at the cursor instead of sending it line-by-line), with input
 history. Typing while a turn is running steers the model at its next step.
@@ -725,13 +764,17 @@ and diffs · `Ctrl+T` shows/hides thinking.
 
 Normal mode (`Esc` on an empty composer, or `jj` when configured) is for reading
 the transcript: `j`/`k`, arrows, `PageUp`/`PageDown`, `Ctrl+U`/`Ctrl+D`,
-`g`/`G`, `/` search, `n`/`N` next/previous match, `y` yank the message under the
-cursor, and `i`/`Enter`/`Esc` returns to typing. The mouse wheel scrolls the
+`g`/`G`, `/` search, `n`/`N` next/previous match, `y` copy what is under the
+cursor (the command, the code block, or else the message), `Y` copy the whole
+entry, and `i`/`Enter`/`Esc` returns to typing. `/copy` copies a code block
+from the last reply without leaving the composer: `/copy 2` for the second.
+Copying works over SSH (OSC 52) and falls back to `pbcopy` in Terminal.app,
+which ignores OSC 52. The mouse wheel scrolls the
 transcript by default; `/mouse off` gives the wheel back to the terminal for
 selection.
 
 Commands: `/help`, `/new`, `/compact`, `/metrics [session-id]`, `/stats [session-id]`, `/validate
-<cmd|off>`, `/fast`, `/think`, `/route`, `/model`, `/pair`, `/memory`,
+<cmd|off>`, `/fast`, `/think`, `/route`, `/model`, `/pair`, `/review`, `/copy`, `/memory`,
 `/knowledge`, `/skill`, `/spawn`, `/agents`, `/trust`, `/mouse`, `/history`, and
 `/quit`. `@path` includes a file in your message.
 

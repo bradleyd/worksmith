@@ -1,5 +1,88 @@
 # Changelog
 
+## 0.9.0 (unreleased)
+
+### Added
+
+- Images, for models that can see them. Mention one with `@` like a file
+  (`@~/Desktop/shot.png`), or let the model `read` one. PNG, JPEG, GIF, WebP,
+  BMP, TIFF, and HEIC (through `sips` on macOS). Each is shrunk by area to
+  about 2,000 tokens, since a phone screenshot capped at 1,024 tall came out
+  471 wide and unreadable. The three most recent go with each request; older
+  ones become a one-line note. Needs `vision = true` in the model's
+  `[models.*]` block, and without it the warning says so.
+- Copying from the TUI. In normal mode `y` copies what is under the cursor:
+  the command, the code block, or else the message. `Y` copies the whole
+  entry. `/copy [n]` copies a code block from the last reply without leaving
+  the composer. OSC 52 works over SSH; Terminal.app, which ignores it, gets
+  `pbcopy`.
+- An end-of-turn reviewer (`[agent] review = true`, `review-thinking`,
+  `/review`). After a turn that changed files, a second model call reads the
+  request and a numbered diff and can send the agent back once with
+  `path:line` findings. It runs on `[agents] model` when set, says why when it
+  skips, and records what the agent made of each finding (`review outcome: 1
+  fixed, 0 partly fixed, 1 rejected`). Off by default: on the 27B suites it
+  changed nothing at 2 to 3 times the cost, and on the 9B it took 18 to 20 of
+  21 at about 7 times the tokens.
+- `thinking-param` and `reasoning-budget-param` per model, so one gateway in
+  front of vLLM and oMLX can send each server its own budget field.
+- `providers` per model, for OpenRouter: the hosts a model may run on, in
+  order, with no fallback. For `qwen/qwen3.5-9b` with a 512-token budget only
+  SiliconFlow held it (513 every time); the cheapest host, OpenRouter's
+  default, reasoned to 1,077 to 1,358, and Darkbloom ran to the 2,048 cap.
+- `--user policy.toml` for `--print` and `--mode json`: a scripted stand-in
+  that approves what the policy names, answers checkpoint questions it
+  matches, refuses everything else as before, and logs every question.
+- When an edit's text is not found, the error shows the closest current lines
+  with their numbers. 6% of edits in real sessions missed (36 of 582), and
+  72% of those misses were followed by re-reading the whole file.
+
+### Changed
+
+- Thinking off also sends a 256-token budget where the provider has a
+  `reasoning-budget-param`. Inkling-2-Mini on vLLM ignores Qwen's
+  `enable_thinking`, so compaction, which always runs with thinking off,
+  reasoned 1,737 to 3,070 of its 3,072 tokens: three summaries were cut off
+  and one came back empty. On a replay of that session the summary now
+  finishes. Models that obey the switch never reach the cap.
+- Two more commands ask first, and headless runs refuse them:
+  `git config --global` (or `--system`) writes, and starting `worksmith` with
+  `--approve-all`. Both came from eval runs. A 9B playing a developer set the
+  global git identity and added url rewrites that broke every remote on the
+  machine; another launched copies of Worksmith with every approval off, and
+  three of them deployed to production and rolled it back with nobody asked.
+- MCP discovery takes plain tool names, a `tools` list to activate several at
+  once, and a server alone to activate all its tools. `refresh` with no server
+  uses the only one. An activated tool is described as a tool to call like
+  `read` or `bash`, not through `mcp` and not as a shell command, and `bash`
+  says the same when an `mcp__` command is not found. In the first office-day
+  scenario, 18 of the 27B's 36 calls had been discovery.
+- A tool call the model wrote as text, naming an MCP tool it never activated,
+  is now passed through instead of dropped, and the reply says how to activate
+  it. A 9B diagnosed an incident, wrote the rollback into its reasoning, and
+  the turn ended with the fix never tried; on that incident it went from 0 to
+  2 of 3.
+- `--print` or `--mode json` with no prompt argument reads the whole of stdin
+  as the prompt. It used to fall into the line REPL, and a piped review spent
+  twenty minutes on a paid model answering one line at a time.
+- A checkpoint question already answered in the turn gets the earlier answer
+  back instead of interrupting you again.
+
+### Fixed
+
+- `config check` no longer reports an integer setting (`input = 0`) as
+  dropped because the loaded value is a float.
+- An unusable `[agents] model` is a notice in the TUI transcript, not text
+  painted over the input box.
+
+### Documentation
+
+- README: images, copying, the reviewer, `--user`, the new asks, and the
+  per-model keys. The configuration guide covers models that ignore the
+  thinking switch and pinning OpenRouter hosts. `cargo test` now loads the
+  README's `--user` policy example with the real loader, and it caught a key
+  in the wrong place on the first run.
+
 ## 0.8.1 — 2026-11-15
 
 ### Added

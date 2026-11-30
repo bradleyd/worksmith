@@ -124,6 +124,27 @@ fn every_toml_example_in_the_docs_loads() {
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
+/// A scripted-user policy is not a config, so it is fenced as ```` ```toml policy
+/// ```` (still highlighted as TOML) and held to the policy loader instead.
+#[test]
+fn every_policy_example_in_the_docs_loads() {
+    let blocks = all_blocks("toml policy");
+    assert!(
+        !blocks.is_empty(),
+        "the README's --user example went missing"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut failures = Vec::new();
+    for (i, b) in blocks.iter().enumerate() {
+        let path = dir.path().join(format!("policy-{i}.toml"));
+        std::fs::write(&path, &b.body).unwrap();
+        if let Err(e) = worksmith::tools::scripted::ScriptedUser::load(&path) {
+            failures.push(format!("{}: does not load: {e:#}", b.origin));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
 #[test]
 fn every_skill_example_in_the_docs_is_discovered() {
     common::isolate_home();

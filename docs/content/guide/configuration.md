@@ -110,8 +110,17 @@ and `xhigh`, and rejects anything else with a message listing those three.
 Worksmith passes the word through, so you see the server's own error. With no
 level set, Qwen 3.8 uses `xhigh`.
 
-`/fast` (or `--fast`) turns thinking off entirely. It is the cheapest setting,
-and the validation loop is what catches the difference.
+`/fast` (or `--fast`) turns thinking off. It is the cheapest setting, and the
+validation loop is what catches the difference.
+
+Off is a switch in the model's chat template, and not every model has the same
+switch. Inkling-2-Mini on vLLM ignores Qwen's `enable_thinking` and reasons
+anyway, 360 to 700 tokens on a short question. That broke compaction, which
+always runs with thinking off: summaries came back cut off, and one came back
+empty after spending 3,070 of its 3,072 tokens reasoning. So where the provider
+has a `reasoning-budget-param`, off also sends a budget of 256. A model that
+obeys the switch never gets near it. Not 0: at 0, Inkling once generated 1,659
+tokens that showed up as neither reasoning nor answer.
 
 ## Check server settings
 
@@ -141,6 +150,21 @@ curl -s http://127.0.0.1:8000/v1/chat/completions -H 'content-type: application/
 
 A few hundred tokens of reasoning (roughly 700 to 1,000 characters) means the
 budget works. Thousands means the server ignored it.
+
+On OpenRouter the budget goes out as `reasoning.max_tokens`, and whether it
+holds depends on which host serves the model, not on OpenRouter. For
+`qwen/qwen3.5-9b` with a 512-token budget, three calls each: SiliconFlow
+stopped at 513 every time, PrimeIntellect and DeepInfra ran to 1,077 to 1,358,
+and Darkbloom reasoned until the 2,048 cap. OpenRouter routes to the cheapest
+host by default, which was one that ignored it. `require_parameters` does not
+help, because every host claims to support `reasoning`. Pin the host instead:
+
+```toml
+[models."openrouter/qwen/qwen3.5-9b"]
+providers = ["SiliconFlow"]   # in order, and no fallback to other hosts
+```
+
+Worksmith warns once per session when a budget is sent and ignored.
 
 ## Model overrides and separate homes
 
