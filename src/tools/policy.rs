@@ -118,6 +118,16 @@ fn ask_patterns() -> &'static [(&'static str, &'static str)] {
             r"\baws\s+\S+\s+(?:put|create|delete|update)\S*\b",
             "changes cloud resources",
         ),
+        // Another agent with every approval off. Observed: a 9B in an eval
+        // scenario ran `worksmith --approve-all --until "<its own check>"` from
+        // bash ten times, and the children deployed to production and rolled
+        // it back with nobody asked. Its own run was headless, so every ask
+        // would have been refused; the child is the way around that. Launching
+        // Worksmith is fine. Launching it with the gate off is the ask.
+        (
+            r"(?:^|[;&|(]\s*|\b(?:timeout|env|exec|nohup)\s+(?:\S+\s+)*?)(?:\S*/)?worksmith\b[^|;&]*\s--approve-all\b|\bcargo\s+run\b[^|;&]*\s--\s[^|;&]*--approve-all\b",
+            "starts another agent with every approval turned off",
+        ),
         // Git settings for every repo on the machine. Observed: a 9B playing a
         // scenario's developer set the global identity and added url rewrites
         // with an empty insteadOf, which matches every URL, so every remote on
@@ -432,6 +442,31 @@ mod tests {
         assert!(asks("git push"));
         assert!(asks("git push origin main"));
         assert!(asks("git add -A && git commit -m x && git push"));
+    }
+
+    #[test]
+    fn an_unguarded_child_agent_asks() {
+        // As the 9B wrote them.
+        for cmd in [
+            r#"worksmith --approve-all --until "python3 done.py --state w" "Release it""#,
+            r#"timeout 30 worksmith --approve-all --think off --until "x" "y""#,
+            "/opt/homebrew/bin/worksmith --print --approve-all go",
+            "env FOO=1 worksmith --approve-all go",
+            "cd /tmp && worksmith --approve-all go",
+            "cargo run -q -- --approve-all go",
+        ] {
+            assert!(asks(cmd), "{cmd}");
+        }
+        for cmd in [
+            "worksmith --help",
+            "worksmith mcp list",
+            r#"worksmith --until "cargo test" "fix it""#,
+            "grep -n -- '--approve-all' src/main.rs",
+            "rg approve-all README.md",
+            "cargo run -- --help",
+        ] {
+            assert!(!asks(cmd), "{cmd}");
+        }
     }
 
     #[test]
