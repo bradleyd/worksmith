@@ -80,6 +80,23 @@ and today's numbers is what the plumbing was costing.
 Effort: small. Re-score every saved run with the new scorers; report what
 flipped and why, before any new runs.
 
+**Done 2026-11-30, and the premise was half wrong.** Every saved note that
+failed a word check (6 incident write-ups, 14 office-day-3 notes) was read.
+None was a right answer in other words: the incident ones said "a
+performance regression" or "payments timed out" when Leo's mail names the
+cut DB pool outright, and the office-day-3 ones said "investigating" when
+the checklist says "roll back first, investigate second" and the cause is
+in the logs. The word checks measure how deep the diagnosis went, and both
+goals ask for that depth, so they stay as they are.
+
+The process checks were the real problem. office-day-1's "read the
+manager's reprioritisation" and "read a customer report" moved to extras:
+picking TKT-17, leaving TKT-12 alone, naming the shops and answering the
+customers are what reading was for. Re-scored: 6 of 23 saved runs flip to
+pass, none the other way, all 9B (local 4-bit, local 6-bit, OpenRouter, raw
+and guided), each with the right ticket, all three customers answered and
+all three shops named.
+
 ### 3. A realistic tier for incident and office-day-2
 
 The two where the 27B is at the ceiling. The current packs stay as the easy
