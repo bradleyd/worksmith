@@ -369,6 +369,21 @@ def enable_world(workdir: Path, task: dict) -> tuple[Path, Path]:
     return state, policy
 
 
+def world_done(task: dict, state: Path) -> str:
+    """A scenario's guided-mode check: the pack's done.py, copied with what it
+    reads into the run's state dir, so the command the model sees does not
+    point into the pack and its answer key."""
+    pack = WORLD / "packs" / task["world"]
+    if not (pack / "done.py").exists():
+        raise SystemExit(f"{task['name']}: guided mode needs {pack / 'done.py'}")
+    check = state / "check"
+    check.mkdir(exist_ok=True)
+    for rel in ("done.py", "home_sim.py", "deploy/ops.json"):
+        if (pack / rel).exists():
+            shutil.copy(pack / rel, check / Path(rel).name)
+    return f"python3 {check / 'done.py'} --state {state / 'world'}"
+
+
 def score_world(task: dict, state: Path, stdout: str, workdir: Path) -> dict:
     """Run the pack's scorer on what happened. Its exit code is the pass."""
     events = state / "events.jsonl"
@@ -588,7 +603,7 @@ def run_one(binp: str, task: dict, mode: str, model: str | None, timeout: int,
         if worker_model:
             cmd += ["--worker-model", worker_model]
     elif mode == "guided":
-        cmd += ["--until", task["validate"]]
+        cmd += ["--until", world_done(task, world[0]) if world else task["validate"]]
     cmd.append(task["goal"])
 
     # `thinking` labels the row: "off" (--fast), a level, or "default".
