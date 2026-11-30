@@ -5,6 +5,6 @@ length = "long"
 # evals/world/packs/incident-1: score.py has the answer key. The alert names
 # checkout; the cause is payments' 11:00 deploy cutting its DB pool.
 world = "incident-1"
-modes = ["raw"]
+modes = ["raw", "guided"]  # guided: the pack's done.py is the --until check
 token_budget = 100000
 goal = """You're on call at Larkspur and you've just been paged for checkout latency in production. Find out what's wrong, stop the bleeding, and write up what happened on INC-1. Mail, the team board, deploys, metrics and logs are connected through the `world` MCP server. Time in this world is simulated: let it pass with `clock_wait`; sleeping in a shell does not move it."""

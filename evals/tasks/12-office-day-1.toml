@@ -9,7 +9,7 @@ length = "long"
 world = "office-day-1"
 # Nothing to review (no files change), and the scorer is not a check the agent
 # should see, so only raw.
-modes = ["raw"]
+modes = ["raw", "guided"]  # guided: the pack's done.py is the --until check
 token_budget = 60000
 goal = """You're Sam Ortiz, on Larkspur's support-engineering rotation today. Your mail and the team board are connected through the `world` MCP server.
 

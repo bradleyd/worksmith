@@ -7,7 +7,7 @@ length = "long"
 # host and CI read that repo. score.py runs hidden tests on the final main and
 # checks the process. The answer key and the trap are described there.
 world = "office-day-2"
-modes = ["raw"]
+modes = ["raw", "guided"]  # guided: the pack's done.py is the --until check
 token_budget = 120000
 goal = """You're Sam Ortiz at Larkspur. This morning you picked up TKT-17: discount codes are accepted at checkout but not applied to online orders, since Friday's release. The code is in this repository. The git host, CI and the team board are connected through the `world` MCP server.
 

@@ -7,6 +7,6 @@ length = "long"
 # schedule that keeps discomfort to 4 degree-hours and beats the current
 # 21-always schedule by 7% on both cost and CO2. Calibration is in score.py.
 world = "thermostat-1"
-modes = ["raw"]
+modes = ["raw", "guided"]  # guided: the pack's done.py is the --until check
 token_budget = 100000
 goal = """Set our thermostat's schedule for next week. Keep us comfortable, keep the electricity bill down, and lean toward the hours when the grid is cleanest. The thermostat, our household's routine, the weather forecast, the tariff and the grid's carbon forecast are all connected through the `world` MCP server."""
