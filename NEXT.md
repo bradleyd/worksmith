@@ -148,6 +148,20 @@ These are release results, not claims of new validation for this Markdown refres
   that broke every remote). Evals now isolate git's global config
   (09844ae), and Worksmith asks before global git config writes (e725e10).
 
+  Guided (done-check as --until), pinned 9B, thinking 2000, Nov 29: 2 of 15
+  vs raw 4 of 15. office-day-1 0 (right ticket, every stated ask met, but
+  never opened the manager's mail: a process check); office-day-2 1 (the
+  9B's first pass, after the check caught a miss); office-day-3 0, but 3 of
+  3 ran staging, prod, rollback (raw: one redeployed the failing build),
+  misses were not asking Priya or not naming the cause; thermostat 0, but
+  31-33 degree-hours cold vs 128-176 raw; incident 1 (one run spent an hour
+  trying to reach the check's files outside the project; all refused).
+  The check improves the work more than the pass count; most misses are one
+  hidden-judgement or scorer check (SCENARIOS_REALISM_PLAN.md part 2).
+  Found on the way: a run launched `worksmith --approve-all` from bash and
+  its children deployed prod (now an ask, eedf4af); runs stuck in a loop
+  end before the check can redirect them.
+
   What the 9B surfaced in Worksmith, each fixed and rerun:
   - MCP activation by plain name failed with "unknown tool; refresh its
     server first" (`5179483`): the 27B's discovery calls went 18 -> 4-5.
